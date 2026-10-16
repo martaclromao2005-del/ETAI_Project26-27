@@ -1,0 +1,3 @@
+data:
+  path: "Project_data/train.csv"
+  target: ["spend_next_90d", "repeat_purchase_90d"]
