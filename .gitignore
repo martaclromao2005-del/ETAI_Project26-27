@@ -1,0 +1,7 @@
+ETAIvenv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+*.egg-info/
+results/
