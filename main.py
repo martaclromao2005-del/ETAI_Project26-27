@@ -11,7 +11,7 @@ from src.results import save_run
 
 
 def load_config(path: str = "config.yaml") -> dict:
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f: #encoding="utf-8" makes that the pipeline is readble in Windows, MacOS and Linux
         return yaml.safe_load(f)
 
 
