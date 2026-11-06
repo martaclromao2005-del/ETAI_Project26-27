@@ -1,3 +1,61 @@
+seed: 42
+
 data:
-  path: "Project_data/train.csv"
-  target: ["spend_next_90d", "repeat_purchase_90d"]
+  paths:
+    train: Project_data/train.csv
+    test: Project_data/test.csv
+    customers: Project_data/clientes.csv
+  id_column: ID
+  customer_column: customer_id
+  date_column: purchase_date
+  targets:                       # one entry per task; `--task` in main.py picks one
+    classification: repeat_purchase_90d
+    regression: spend_next_90d   # never a feature, and only defined for returning customers
+  # never fed to the models: identifiers, the raw date (replaced by month/dayofweek),
+  # and customer_since_year (used only to build years_as_customer)
+  drop_columns: [ID, customer_id, purchase_date, customer_since_year]
+
+customers:                       # clientes.csv: the rest are empty (customer_type) or near-unique IDs
+  keep: [country_or_region, commercial_region, island, municipality, customer_since_year]
+
+cleaning:
+  empty_row_threshold: 0.9       # train only: drop rows with >= 90% of predictors missing (65 rows)
+  sentinel_threshold: 1.0e+8     # 1e9 placeholders found in prior_mean_purchase_value / spend_365d
+  tolerance: 0.01                # EUR tolerance in the consistency rules
+  drop_random_noise: true        # corr with target ~ -0.01; confirm in the ablation study
+
+features:
+  engineered: true               # switch off for the ablation study
+
+preprocessing:
+  # shared defaults, overridden per profile. A model config names the profile it wants.
+  numeric_imputation: median     # median | mean | none (none = leave NaN for LightGBM/XGBoost/CatBoost)
+  missing_indicators: true       # *_missing flag for every numeric column that has NaN in train
+  categorical_imputation: constant   # NaN becomes its own level "missing"
+  rare_min_frequency: 30         # categories rarer than this are pooled (also covers unseen ones)
+  log_skewed: false
+  skew_threshold: 2.0
+  winsorize: false
+  winsor_quantiles: [0.01, 0.99]
+  scaler: none                   # none | standard | minmax | robust
+  encoder: ordinal               # onehot | ordinal | frequency | target
+  profiles:
+    tree:                        # random forest, gradient boosting, ...
+      encoder: ordinal
+      scaler: none
+    tree_native:                 # LightGBM / XGBoost / CatBoost handle NaN themselves
+      numeric_imputation: none
+      encoder: ordinal
+      scaler: none
+    linear:                      # logistic / ridge / SVM / MLP
+      encoder: onehot
+      scaler: standard
+      log_skewed: true
+      winsorize: true
+
+validation:
+  # test.csv is strictly later than train (train <= 2025-02, test >= 2025-05) so every split is temporal.
+  holdout_fraction: 0.2          # most recent 20% of train dates = locked final test set
+  gap_days: 90                   # purge: the label looks 90 days ahead, so rows closer than this
+                                 # to a split boundary would leak future information
+  n_splits: 5                    # expanding-window CV folds inside the development set
