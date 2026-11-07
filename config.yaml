@@ -1,61 +1,165 @@
-seed: 42
+# ETAI 2026/27 -- "Everything & Then Some" -- preprocessing configuration.
+# Nothing here is hardcoded in src/: every cleaning rule, feature list and recipe choice lives in this file.
+# (Model, tuning and cv sections are added in the next steps.)
 
 data:
-  paths:
-    train: Project_data/train.csv
-    test: Project_data/test.csv
-    customers: Project_data/clientes.csv
-  id_column: ID
-  customer_column: customer_id
-  date_column: purchase_date
-  targets:                       # one entry per task; `--task` in main.py picks one
-    classification: repeat_purchase_90d
-    regression: spend_next_90d   # never a feature, and only defined for returning customers
-  # never fed to the models: identifiers, the raw date (replaced by month/dayofweek),
-  # and customer_since_year (used only to build years_as_customer)
-  drop_columns: [ID, customer_id, purchase_date, customer_since_year]
+  train_path: "data/train.csv"
+  test_path: "data/test.csv"
+  clients_path: "data/clientes.csv"
+  id_column: "ID"
+  customer_column: "customer_id"
+  date_column: "purchase_date"
+  target_clf: "repeat_purchase_90d"            # classification target
+  target_reg: "spend_next_90d"                 # regression target (only defined for customers who return)
+  # Never model features. ID is a row key and customer_id a join key: both are kept aside in `extras`
+  # (traceability, group analysis). random_noise and customer_type: see diagnostics.redundant_columns.
+  drop_columns: ["ID", "customer_id"]
+  # inconsistent names (Portuguese / spaces / trailing underscores) -> English snake_case
+  column_mapping:
+    "Total a Pagar": "total_amount_due"
+    "Total Bruto": "gross_total"
+    "Total Liquido": "net_total"
+    "Total Imp_": "total_tax"
+    "Total Portes": "shipping_cost"
+    "Total Desc_ Global": "global_discount"
+    "Total Desc_ Linha": "line_discount"
+    "Custo": "cost"
+    "N_ Detalhes": "detail_count"
 
-customers:                       # clientes.csv: the rest are empty (customer_type) or near-unique IDs
-  keep: [country_or_region, commercial_region, island, municipality, customer_since_year]
+# FINAL (locked) TEST SET -- carved out of train.csv, never used to fit, tune, compare or choose anything.
+# The Kaggle test file is strictly LATER than train (train ends 2025-02, test starts 2025-05, 94% of its customers
+# already appear in train), so a random split would let the model peek at the future. We mimic Kaggle instead:
+# the most recent rows of train are locked away, with an embargo gap so that no development row's 90-day target
+# window reaches into the locked period. Do not change after it is chosen.
+test_set:
+  size: 0.15                                   # share of the (date-sorted) rows, the most recent ones
+  embargo_days: 90                             # dev rows within this many days before the test period are dropped
 
-cleaning:
-  empty_row_threshold: 0.9       # train only: drop rows with >= 90% of predictors missing (65 rows)
-  sentinel_threshold: 1.0e+8     # 1e9 placeholders found in prior_mean_purchase_value / spend_365d
-  tolerance: 0.01                # EUR tolerance in the consistency rules
-  drop_random_noise: true        # corr with target ~ -0.01; confirm in the ablation study
+# Rules found in the EDA, written as cleaning steps. clean_dataset() reads everything below and runs
+# unchanged on train AND on any data to predict (it never drops a row).
+diagnostics:
+  # empty columns / pure noise / unique-per-customer text. random_noise: corr with target ~ -0.01 (EDA).
+  redundant_columns: ["random_noise", "customer_type", "company_name", "address"]
+  # street is 52-59% missing and has 511 levels; it adds nothing the postal columns don't
+  redundant_client_columns: ["street"]
 
+  # impossible values -> NaN (not row removal: the Kaggle test file needs a prediction for every row).
+  # days_since_previous_purchase = -4 (16 train / 2 test rows); prior_mean_purchase_value has negatives and
+  # a 1e9 placeholder (16 train / 2 test) that the EDA's "negatives" check and the IQR table did not expose.
+  validity_rules:
+    days_since_previous_purchase: {min: 0}
+    prior_mean_purchase_value: {min: 0}
+    prior_mean_gap_days: {min: 0}
+    spend_365d: {min: 0}
+    customer_tenure_days: {min: 0}
+  # "smaller <= larger" must hold; if it doesn't, `set_nan` is the column that is wrong.
+  # (the 15 rows with spend_180d > spend_365d are exactly the 15 negative spend_365d rows)
+  ordering_rules:
+    - {smaller: "spend_180d", larger: "spend_365d", set_nan: "spend_365d"}
+    - {smaller: "prior_min_purchase_value", larger: "prior_mean_purchase_value", set_nan: "prior_mean_purchase_value"}
+    - {smaller: "prior_mean_purchase_value", larger: "prior_max_purchase_value", set_nan: "prior_mean_purchase_value"}
+
+  # Gaps that are not errors but "nothing to summarise yet" (first purchase, one gap, ...). Filled with 0
+  # when `prior_purchase_count <= max_prior_purchases`. Missing because the history does not exist
+  # (EDA: 100% missing when prior_purchase_count = 0).
+  # days_since_previous_purchase is NOT here: "0 days since the last purchase" would read as "bought today",
+  # so it is left as NaN for first purchases and handled by is_first_purchase + imputation instead.
+  structural_zero_fill:
+    prior_mean_purchase_value: 0
+    prior_min_purchase_value: 0
+    prior_max_purchase_value: 0
+    prior_std_purchase_value: 1
+    prior_mean_gap_days: 1
+    prior_std_gap_days: 2
+  # missing but recomputable: column = numerator / denominator (only where the denominator > 0)
+  recompute:
+    prior_mean_purchase_value: {numerator: "prior_total_spend", denominator: "prior_purchase_count"}
+
+  # "Maybe Tomorrow Payment 7" -> "7", "Region RG37: We Will See Later" -> "37": the text around the number is
+  # identical for every category, so only the first run of digits carries information.
+  category_code_columns: ["payment_type", "salesperson", "commercial_zone", "transport_method", "warehouse",
+                          "document_series", "country_or_region", "commercial_region", "island", "municipality",
+                          "city", "postal_area", "postal_code"]
+
+  # training-data decisions (these REMOVE rows, so they only ever run on the labelled train file)
+  max_missing_row_share: 0.70                  # 65 train rows are empty apart from the targets and the id
+
+# Fixed-formula features: nothing is learned from the data, so they are safe on any row (add_engineered_features).
 features:
-  engineered: true               # switch off for the ablation study
+  date_parts: ["month", "dayofweek"]           # no year: the model must work on dates it has never seen
+  min_denominator: 1.0e-9                      # ratios with a ~0 denominator become NaN
 
+# The recipe. Every step below is FITTED on training rows only, inside the model Pipeline.
 preprocessing:
-  # shared defaults, overridden per profile. A model config names the profile it wants.
-  numeric_imputation: median     # median | mean | none (none = leave NaN for LightGBM/XGBoost/CatBoost)
-  missing_indicators: true       # *_missing flag for every numeric column that has NaN in train
-  categorical_imputation: constant   # NaN becomes its own level "missing"
-  rare_min_frequency: 30         # categories rarer than this are pooled (also covers unseen ones)
-  log_skewed: false
-  skew_threshold: 2.0
-  winsorize: false
-  winsor_quantiles: [0.01, 0.99]
-  scaler: none                   # none | standard | minmax | robust
-  encoder: ordinal               # onehot | ordinal | frequency | target
-  profiles:
-    tree:                        # random forest, gradient boosting, ...
-      encoder: ordinal
-      scaler: none
-    tree_native:                 # LightGBM / XGBoost / CatBoost handle NaN themselves
-      numeric_imputation: none
-      encoder: ordinal
-      scaler: none
-    linear:                      # logistic / ridge / SVM / MLP
-      encoder: onehot
-      scaler: standard
-      log_skewed: true
-      winsorize: true
+  # options: "onehot" | "ordinal" | "count" | "target"
+  encoder: "target"       # many categories (postal_code has ~830) -> 1 column each, cross-fitted so no leak;
+                          # categories never seen in train (e.g. commercial_zone 1 in test) get the global target mean
+  # options: "none" | "standard" | "minmax" | "robust"
+  scaler: "robust"        # median/IQR: the long right tails of the money columns do not set the scale
+  numeric_features:
+    - customer_tenure_days
+    - customer_age_years
+    - prior_purchase_count
+    - purchase_count_30d
+    - purchase_count_90d
+    - purchase_count_180d
+    - purchase_count_365d
+    - invoice_count_current_purchase
+    - days_since_previous_purchase
+    - prior_mean_gap_days
+    - prior_std_gap_days
+    - purchase_month
+    - purchase_dayofweek
+    - discount_rate
+    - margin_rate
+    - tax_rate
+    - overdue_ratio
+    - purchases_per_year
+    - spend_ratio_90_365
+    - count_ratio_90_365
+    - current_vs_prior_mean
+  # right-skewed money/count columns: median-imputed -> winsorised -> log1p -> scaled
+  log_features:
+    - total_amount_due
+    - gross_total
+    - net_total
+    - total_tax
+    - shipping_cost
+    - line_discount
+    - global_discount
+    - cost
+    - detail_count
+    - spend_per_detail
+    - prior_total_spend
+    - prior_mean_purchase_value
+    - prior_std_purchase_value
+    - prior_min_purchase_value
+    - prior_max_purchase_value
+    - spend_30d
+    - spend_90d
+    - spend_180d
+    - spend_365d
+  categorical_features: ["payment_type", "salesperson", "commercial_zone", "transport_method", "warehouse",
+                         "document_series", "country_or_region", "commercial_region", "island", "municipality",
+                         "city", "postal_area", "postal_code"]
+  binary_features: ["is_first_purchase", "has_shipping", "has_discount"]   # passed through untouched
+  # "was_missing" flags, added BEFORE imputation so the model can still see the gap. Only for columns whose
+  # remaining gaps are not structural: ~195 rows have no payment/salesperson/transport/warehouse and no
+  # spend_365d; ~190 customers with history have no days_since_previous_purchase.
+  missing_indicator_sources: ["days_since_previous_purchase", "spend_365d", "payment_type"]
+  random_state: 42                             # seed of the target encoder's internal cross-fitting
+  imputation:
+    numeric_strategy: "median"
+    categorical_strategy: "constant"           # "missing" is its own category: island/city are 33-48% missing
+    categorical_fill_value: "missing"
+  outliers:                                    # EDA: the extreme tails are real VIP customers, not errors -> cap, don't drop
+    method: "winsorize"                        # "winsorize" | "none"
+    lower_quantile: 0.01
+    upper_quantile: 0.99
 
-validation:
-  # test.csv is strictly later than train (train <= 2025-02, test >= 2025-05) so every split is temporal.
-  holdout_fraction: 0.2          # most recent 20% of train dates = locked final test set
-  gap_days: 90                   # purge: the label looks 90 days ahead, so rows closer than this
-                                 # to a split boundary would leak future information
-  n_splits: 5                    # expanding-window CV folds inside the development set
+# Cross-validation (read by src/evaluate.py, next step): rows are time-ordered, so train on the past and
+# validate on what comes next. `gap_days` is the same 90-day embargo as above.
+cv:
+  type: "time_series"
+  n_splits: 5
+  gap_days: 90
