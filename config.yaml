@@ -65,12 +65,12 @@ diagnostics:
   # days_since_previous_purchase is NOT here: "0 days since the last purchase" would read as "bought today",
   # so it is left as NaN for first purchases and handled by is_first_purchase + imputation instead.
   structural_zero_fill:
-    prior_mean_purchase_value: 0
+    prior_mean_purchase_value: 0   # fill when prior_purchase_count <= 0
     prior_min_purchase_value: 0
     prior_max_purchase_value: 0
-    prior_std_purchase_value: 1
+    prior_std_purchase_value: 1    # fill when prior_purchase_count <= 1
     prior_mean_gap_days: 1
-    prior_std_gap_days: 2
+    prior_std_gap_days: 2          # fill when prior_purchase_count <= 2
   # missing but recomputable: column = numerator / denominator (only where the denominator > 0)
   recompute:
     prior_mean_purchase_value: {numerator: "prior_total_spend", denominator: "prior_purchase_count"}

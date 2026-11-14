@@ -35,38 +35,64 @@ def rename_columns(df: pd.DataFrame, column_mapping: dict) -> pd.DataFrame:
 
 def flag_invalid_values(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
     """
-    Applies {column: {"min": ..., "max": ...}} domain rules (either bound optional) and sets violations to NaN,
-    **in place** on `df`. Returns a small report: violations per column.
+    Applies {column: {"min": ..., "max": ...}} domain rules (either lower or upper bound optional) and sets violations 
+    to NaN, in place on `df`. Returns a small report: violations per column.
+    
+    Example rules:  {"days_since_previous_purchase": {"min": 0}}
+    Bounds are inclusive: a value equal to the min or max is valid.
     """
-    report_rows = []
-    for column, bounds in rules.items():
+    report_rows = [] # create a dictionary for each column
+    for column, bounds in rules.items(): # Columns not in the DataFrame are ignored
         if column not in df.columns:
             continue
+
+        # Anything that is not a number becomes NaN.
         numeric = pd.to_numeric(df[column], errors="coerce")
+
+        # Return True/False Series for each bound, or True for all rows if the bound is not specified.
         lower_ok = numeric >= bounds["min"] if "min" in bounds else pd.Series(True, index=numeric.index)
         upper_ok = numeric <= bounds["max"] if "max" in bounds else pd.Series(True, index=numeric.index)
+
+        # A violation is a real value (not already missing) that fails at least one bound.
+        # `notna()` matters: comparisons with NaN are False, so without it existing NaNs would count as violations
         violations = numeric.notna() & ~(lower_ok & upper_ok)
+       
+        # Record how many rows broke this rule, for the report
         report_rows.append({"column": column, "rule": bounds, "violations": int(violations.sum())})
+
+        # Overwrite the impossible values with NaN directly in `df` (this is the "in place" part).
+        # From here on they are ordinary missing values and the imputer will deal with them.
         df.loc[violations, column] = np.nan
     return pd.DataFrame(report_rows)
-
 
 def apply_ordering_rules(df: pd.DataFrame, rules: list) -> pd.DataFrame:
     """
     Logical rules "smaller <= larger" (e.g. spend over 180 days cannot exceed spend over 365 days). When one is
-    broken, the column named in `set_nan` is the wrong one and becomes NaN, **in place**. Returns a report.
+    broken, the column named in `set_nan` is the wrong one and becomes NaN. Returns a report.
+
+    Example rule (from config.yaml):
+        {smaller: "spend_180d", larger: "spend_365d", set_nan: "spend_365d"}
+    Equal values are fine: only "smaller > larger" counts as a violation.
     """
     report_rows = []
     for rule in rules:
         small, large, wrong = rule["smaller"], rule["larger"], rule["set_nan"]
+    
         if small not in df.columns or large not in df.columns:
             continue
+
         violations = df[small].notna() & df[large].notna() & (df[small] > df[large])
+
+        # Record how many rows broke this rule, for the report
         report_rows.append({"rule": f"{small} <= {large}", "set_nan": wrong, "violations": int(violations.sum())})
+
+        # Overwrite the untrusted value with NaN directly in `df`.
         df.loc[violations, wrong] = np.nan
+
     return pd.DataFrame(report_rows)
 
 
+#### VER ESTA FUNCÃO, VER SE EXTRAI O NOMES CORRECTAMENTE 
 def extract_category_codes(df: pd.DataFrame, columns: list) -> pd.DataFrame:
     """
     "Maybe Tomorrow Payment 7" -> "7", "Region RG37: We Will See Later" -> "37". The surrounding text is the same
@@ -86,32 +112,50 @@ def recompute_missing(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
     out = df.copy()
     for col, parts in rules.items():
         num, den = parts["numerator"], parts["denominator"]
-        if {col, num, den} <= set(out.columns):
+        if {col, num, den} <= set(out.columns): #`<=` means "is a subset of" the existing columns.
+            # To fill a row, all three conditions must hold:
+            #   1. the value is missing (never overwrite a value that exists)
+            #   2. the denominator is above 0 (avoids dividing by zero: a customer with 0 prior purchases has no mean)
+            #   3. the numerator exists (otherwise the result would be NaN anyway)
             can_fill = out[col].isna() & (out[den] > 0) & out[num].notna()
             out.loc[can_fill, col] = out.loc[can_fill, num] / out.loc[can_fill, den]
     return out
 
-
 def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "prior_purchase_count") -> pd.DataFrame:
     """
     History summaries that do not exist yet are not "missing at random": the mean of zero purchases, or the std of
-    one purchase, simply is not defined. `rules` is {column: max_prior_purchases}: where
-    `prior_purchase_count <= max_prior_purchases` and the value is NaN, it becomes 0.
+    one purchase, simply is not defined. 
+    
+    `rules` is {column: max_prior_purchases}: where `prior_purchase_count <= max_prior_purchases` and the value is NaN, 
+    it becomes 0.
     """
-    out = df.copy()
+    out = df.copy()  # work on a copy: the original df is left untouched
+
     for col, max_prior in rules.items():
+        # col        -> the history column to fill (e.g. prior_std_gap_days)
+        # max_prior  -> up to how many prior purchases the statistic is undefined (from config.yaml)
+
         if col in out.columns and count_column in out.columns:
+
+            # A gap is "structural" when BOTH hold:
+            #   1. the value is missing, and
+            #   2. the customer has so few prior purchases that the statistic could not be calculated.
+            # A missing value for a customer with many purchases does NOT match: that is a real gap,
+            # and it is left for the Pipeline's imputer.
             structural = out[col].isna() & (out[count_column] <= max_prior)
+
+            # Fill those rows with 0. Values that already exist are never overwritten.
             out.loc[structural, col] = 0.0
-    return out
 
 
 def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) -> pd.DataFrame:
     """
-    Applies the cleaning rules in `diagnostics_config`, in this order: parse the date, extract category codes,
-    impossible values -> NaN, broken logical rules -> NaN, recompute what is derivable, fill structural gaps, drop
-    redundant columns. Target-agnostic and row-preserving (same rows, same order), so it runs unchanged on the
-    Kaggle test file.
+    Applies the cleaning rules in `diagnostics_config`, in this order: 
+    1. parse the date, extract category codes,
+    2. impossible values -> NaN, broken logical rules -> NaN,
+    3. recompute what is derivable,
+    4. fill structural gaps,
+    5. drop redundant columns.
     """
     out = df.copy()
     out[date_column] = pd.to_datetime(out[date_column], errors="coerce")          # ISO yyyy-mm-dd in the files
@@ -126,9 +170,6 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
     return out.drop(columns=drop)
 
 
-# --------------------------------------------------------------------------------------------------
-# 2. Training-data decisions: these REMOVE rows -> labelled training file only
-# --------------------------------------------------------------------------------------------------
 def drop_empty_rows(df: pd.DataFrame, max_missing_share: float, ignore_columns: list) -> pd.DataFrame:
     """
     TRAINING DATA ONLY. Drops rows where at least `max_missing_share` of the predictor columns are missing
@@ -147,12 +188,12 @@ def drop_duplicate_rows(df: pd.DataFrame, id_column: str = None) -> pd.DataFrame
     return out
 
 
-# --------------------------------------------------------------------------------------------------
-# 3. Fixed-formula features: stateless
-# --------------------------------------------------------------------------------------------------
-def _safe_ratio(numerator: pd.Series, denominator: pd.Series, eps: float) -> pd.Series:
-    """numerator / denominator, NaN (never inf) where the denominator is ~0 or missing."""
+def safe_ratio(numerator: pd.Series, denominator: pd.Series, eps: float) -> pd.Series:
+    """ Divides numerator by denominator, row by row, but returns NaN where the 
+    denominator is missing or close to 0 (<= eps), which dividing will give a result close to infinity). """
     return numerator / denominator.where(denominator.abs() > eps)
+
+###### VER ESTA MERDA CLAUDE QUE FEZ ESTAS ########################################################################
 
 
 def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataFrame:
@@ -167,39 +208,64 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
     Momentum              spend_ratio_90_365, count_ratio_90_365 (recent share of the last year's activity)
     Basket vs. habit      current_vs_prior_mean (this invoice / the customer's usual one)
     """
+    # Threshold below which a denominator counts as zero (see safe_ratio)
     eps = features_config.get("min_denominator", 1e-9)
     out = df.copy()
     date = out["purchase_date"]
 
-    parts = features_config.get("date_parts", [])
+    # ---Date parts---
+    # seasonality (month, weekday). No year: test dates are later than any in train,
+    # and month/weekday repeat every year, so they carry over to unseen periods while a year would not. 
+    parts = features_config.get("date_parts", [])  # which parts to build is chosen in config.yaml
     if "month" in parts:
-        out["purchase_month"] = date.dt.month
+        out["purchase_month"] = date.dt.month           # Pandas attribute that returns 1-12
     if "dayofweek" in parts:
-        out["purchase_dayofweek"] = date.dt.dayofweek
+        out["purchase_dayofweek"] = date.dt.dayofweek   # Pandas attribute that returns 0 = Monday ... 6 = Sunday
+
+    # --- Customer ---
+    # How many years the customer had been registered when they bought (customer_since_year comes from clientes.csv)
     out["customer_age_years"] = date.dt.year - out["customer_since_year"]
 
-    out["is_first_purchase"] = (out["prior_purchase_count"] == 0).astype(int)      # NaN count -> 0
+    # 1 if there is no purchase history, else 0. A missing count compares as False, so it becomes 0.
+    out["is_first_purchase"] = (out["prior_purchase_count"] == 0).astype(int)
+
+    # --- Current basket: yes/no flags whether the invoice has shipping or any discoun ---
     out["has_shipping"] = (out["shipping_cost"] > 0).astype(int)
-    discounts = out["line_discount"] + out["global_discount"]
+    discounts = out["line_discount"] + out["global_discount"]   # total discount = per-line + global
     out["has_discount"] = (discounts > 0).astype(int)
 
-    out["discount_rate"] = _safe_ratio(discounts, out["gross_total"], eps)
-    out["margin_rate"] = _safe_ratio(out["net_total"] - out["cost"], out["net_total"], eps)
-    out["tax_rate"] = _safe_ratio(out["total_tax"], out["net_total"], eps)
-    out["spend_per_detail"] = _safe_ratio(out["total_amount_due"], out["detail_count"], eps)
+    # --- Current basket: rates. Dividing by a size makes invoices of different sizes comparable.
+    # `safe_ratio` returns NaN instead of inf when the denominator is ~0 (the imputer fills it later). ---
+    out["discount_rate"] = safe_ratio(discounts, out["gross_total"], eps)                      # share of the gross taken off
+    out["margin_rate"] = safe_ratio(out["net_total"] - out["cost"], out["net_total"], eps)     # (net - cost) / net
+    out["tax_rate"] = safe_ratio(out["total_tax"], out["net_total"], eps)                      # tax as a share of net
+    out["spend_per_detail"] = safe_ratio(out["total_amount_due"], out["detail_count"], eps)    # average value per line
 
-    out["overdue_ratio"] = _safe_ratio(out["days_since_previous_purchase"], out["prior_mean_gap_days"], eps)
-    out["purchases_per_year"] = _safe_ratio(out["prior_purchase_count"], out["customer_tenure_days"] / 365.0, eps)
-    out["spend_ratio_90_365"] = _safe_ratio(out["spend_90d"], out["spend_365d"], eps)
-    out["count_ratio_90_365"] = _safe_ratio(out["purchase_count_90d"], out["purchase_count_365d"], eps)
-    out["current_vs_prior_mean"] = _safe_ratio(out["total_amount_due"], out["prior_mean_purchase_value"], eps)
+
+    # --- Rhythm: is this customer buying earlier or later than usual? ---
+    # > 1 means more days have passed than their usual gap between purchases ("late")
+    out["overdue_ratio"] = safe_ratio(out["days_since_previous_purchase"], out["prior_mean_gap_days"], eps)
+    # Purchases per year of being a customer (tenure is in days, so divide by 365 to get years)
+    out["purchases_per_year"] = safe_ratio(out["prior_purchase_count"], out["customer_tenure_days"] / 365.0, eps)
+
+    # --- Momentum: how much of the last year's activity happened in the last 90 days? ---
+    out["spend_ratio_90_365"] = safe_ratio(out["spend_90d"], out["spend_365d"], eps)
+    out["count_ratio_90_365"] = safe_ratio(out["purchase_count_90d"], out["purchase_count_365d"], eps)
+
+    # --- Basket vs. habit: > 1 means this invoice is bigger than the customer's usual one ---
+    out["current_vs_prior_mean"] = safe_ratio(out["total_amount_due"], out["prior_mean_purchase_value"], eps)
     return out
 
 
+###########################################################################################
+
+
+#### VER SE FAZ SENTIDO
 def add_missingness_indicators(df: pd.DataFrame, indicator_sources: list) -> pd.DataFrame:
     """
-    Adds a `<col>_was_missing` flag for each listed column, BEFORE it gets imputed, so a model can still see the gap
-    even though the fill value (median / "missing") cannot carry it. Target-agnostic.
+    For each listed column, adds a new column `<col>_was_missing`: 1 if the value was empty in that row, 0 if not.
+    This flag keeps the information "this value was empty", so the model can still use it.
+    This must run before imputation: afterwards the gap is filled and can no longer be detected.
     """
     out = df.copy()
     for col in indicator_sources:
@@ -207,25 +273,47 @@ def add_missingness_indicators(df: pd.DataFrame, indicator_sources: list) -> pd.
             out[f"{col}_was_missing"] = out[col].isna().astype(int)
     return out
 
+###########################################################################################
 
-# --------------------------------------------------------------------------------------------------
-# 4. Features / targets / locked test set
-# --------------------------------------------------------------------------------------------------
+
 def prepare_dataset(df_raw: pd.DataFrame, clients: pd.DataFrame, config: dict, training: bool) -> pd.DataFrame:
     """
     Raw purchases -> cleaned table with engineered features and missing-value flags, in the order main.py runs it.
     `training=True` (labelled train file only) also drops the empty rows and duplicates; with `training=False`
     every input row comes out, in the same order.
     """
+    # Pull out the two config sections used below, to keep the lines short
     data_cfg, diag_cfg = config["data"], config["diagnostics"]
+
+    # rename the columns to consistent English (mapping is in config.yaml)
     df = rename_columns(df_raw, data_cfg["column_mapping"])
+
+    # remove rows. Only allowed on the training set.
     if training:
+        # Columns that are NOT counted when deciding whether a row is "empty": the targets and the keys.
         ignore = [data_cfg["target_clf"], data_cfg["target_reg"], data_cfg["id_column"], data_cfg["customer_column"]]
+
+        # Drop rows where at least 70% of the remaining columns are missing
         df = drop_empty_rows(df, diag_cfg["max_missing_row_share"], ignore)
+
+        # Drop exact duplicate rows and repeated IDs (none were found in this data)
         df = drop_duplicate_rows(df, data_cfg["id_column"])
+
+
+##### VER ESTA PARTE DO MARGE ######################33
+
+    # add the customer columns from clientes.csv. This comes after the empty-row check on purpose:
+    # the client columns would be filled for those rows and dilute their share of missing values.
+    # The merge never changes the number of rows (it raises an error if it would).
     df = merge_clients(df, clients, data_cfg["customer_column"], diag_cfg.get("redundant_client_columns"))
+
+    # apply the cleaning rules (dates, category codes, invalid values, logical rules, structural gaps).
     df = clean_dataset(df, diag_cfg, data_cfg["date_column"])
+
+    # Step 5: add the engineered features (ratios, flags, date parts). Needs the cleaned columns, so it comes after step 4.
     df = add_engineered_features(df, config["features"])
+
+    # Step 6: add the `_was_missing` flags.
     return add_missingness_indicators(df, config["preprocessing"]["missing_indicator_sources"])
 
 
