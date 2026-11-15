@@ -29,11 +29,11 @@ data:
 # FINAL (locked) TEST SET -- carved out of train.csv, never used to fit, tune, compare or choose anything.
 # The Kaggle test file is strictly LATER than train (train ends 2025-02, test starts 2025-05, 94% of its customers
 # already appear in train), so a random split would let the model peek at the future. We mimic Kaggle instead:
-# the most recent rows of train are locked away, with an embargo gap so that no development row's 90-day target
+# the most recent rows of train are locked away, with a buffer gap so that no train and validation rows' 90-day target
 # window reaches into the locked period. Do not change after it is chosen.
 test_set:
   size: 0.15                                   # share of the (date-sorted) rows, the most recent ones
-  embargo_days: 90                             # dev rows within this many days before the test period are dropped
+  buffer_days: 90                             # train and validation rows within this many days before the test period are dropped
 
 # Rules found in the EDA, written as cleaning steps. clean_dataset() reads everything below and runs
 # unchanged on train AND on any data to predict (it never drops a row).
@@ -158,7 +158,7 @@ preprocessing:
     upper_quantile: 0.99
 
 # Cross-validation (read by src/evaluate.py, next step): rows are time-ordered, so train on the past and
-# validate on what comes next. `gap_days` is the same 90-day embargo as above.
+# validate on what comes next. `gap_days` is the same 90-day buffer as above.
 cv:
   type: "time_series"
   n_splits: 5

@@ -121,6 +121,8 @@ def recompute_missing(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
             out.loc[can_fill, col] = out.loc[can_fill, num] / out.loc[can_fill, den]
     return out
 
+##########################################################################################################
+
 def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "prior_purchase_count") -> pd.DataFrame:
     """
     History summaries that do not exist yet are not "missing at random": the mean of zero purchases, or the std of
@@ -129,7 +131,7 @@ def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "pri
     `rules` is {column: max_prior_purchases}: where `prior_purchase_count <= max_prior_purchases` and the value is NaN, 
     it becomes 0.
     """
-    out = df.copy()  # work on a copy: the original df is left untouched
+    out = df.copy() 
 
     for col, max_prior in rules.items():
         # col        -> the history column to fill (e.g. prior_std_gap_days)
@@ -146,7 +148,7 @@ def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "pri
 
             # Fill those rows with 0. Values that already exist are never overwritten.
             out.loc[structural, col] = 0.0
-
+#####################################################################################
 
 def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) -> pd.DataFrame:
     """
@@ -187,13 +189,12 @@ def drop_duplicate_rows(df: pd.DataFrame, id_column: str = None) -> pd.DataFrame
         out = out.drop_duplicates(subset=id_column, keep="first")
     return out
 
+###### VER ESTA MERDA CLAUDE QUE FEZ ESTAS ########################################################################
 
 def safe_ratio(numerator: pd.Series, denominator: pd.Series, eps: float) -> pd.Series:
     """ Divides numerator by denominator, row by row, but returns NaN where the 
     denominator is missing or close to 0 (<= eps), which dividing will give a result close to infinity). """
     return numerator / denominator.where(denominator.abs() > eps)
-
-###### VER ESTA MERDA CLAUDE QUE FEZ ESTAS ########################################################################
 
 
 def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataFrame:
@@ -260,7 +261,7 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
 ###########################################################################################
 
 
-#### VER SE FAZ SENTIDO
+
 def add_missingness_indicators(df: pd.DataFrame, indicator_sources: list) -> pd.DataFrame:
     """
     For each listed column, adds a new column `<col>_was_missing`: 1 if the value was empty in that row, 0 if not.
@@ -273,16 +274,13 @@ def add_missingness_indicators(df: pd.DataFrame, indicator_sources: list) -> pd.
             out[f"{col}_was_missing"] = out[col].isna().astype(int)
     return out
 
-###########################################################################################
-
-
 def prepare_dataset(df_raw: pd.DataFrame, clients: pd.DataFrame, config: dict, training: bool) -> pd.DataFrame:
     """
     Raw purchases -> cleaned table with engineered features and missing-value flags, in the order main.py runs it.
     `training=True` (labelled train file only) also drops the empty rows and duplicates; with `training=False`
     every input row comes out, in the same order.
     """
-    # Pull out the two config sections used below, to keep the lines short
+    # Pull out the two config sections used below
     data_cfg, diag_cfg = config["data"], config["diagnostics"]
 
     # rename the columns to consistent English (mapping is in config.yaml)
@@ -316,54 +314,90 @@ def prepare_dataset(df_raw: pd.DataFrame, clients: pd.DataFrame, config: dict, t
     # Step 6: add the `_was_missing` flags.
     return add_missingness_indicators(df, config["preprocessing"]["missing_indicator_sources"])
 
-
 def split_features_target(df: pd.DataFrame, data_config: dict):
     """
     Returns (X, y, extras).
-      - X: every column except the targets and the keys. The preprocessor picks the ones it uses by name.
+      - X: every column except the targets, the identifiers and the date. The preprocessor picks the ones it
+        uses by name.
       - y: DataFrame with both targets (classification + regression), or None on label-free data.
       - extras: id, customer id and purchase date -- kept aside for traceability, the chronological split and
         group analysis, never as features.
     """
-    targets = [data_config["target_clf"], data_config["target_reg"]]
-    keys = [data_config["id_column"], data_config["customer_column"], data_config["date_column"]]
+    # Names come from config.yaml
+    targets = [data_config["target_clf"], data_config["target_reg"]]          # what we predict
+    id_columns = [data_config["id_column"], data_config["customer_column"]]   # identify the row and the customer
+    date_column = data_config["date_column"]                                  # orders rows in time (chronological split)
+
+    # y: both targets in one table. The test file has no targets, so y is None there.
+    # The check looks only at the first target: if it exists, the labels are present.
     y = df[targets].copy() if targets[0] in df.columns else None
-    extras = df[keys].copy()
-    drop = set(targets) | set(data_config.get("drop_columns", [])) | set(keys)
+
+    # extras: identifiers and date, kept aside for traceability, the chronological split and group analysis, never as features.
+    extras = df[id_columns + [date_column]].copy()
+
+    drop = set(targets) | set(data_config.get("drop_columns", [])) | set(id_columns) | {date_column}
+
     X = df[[c for c in df.columns if c not in drop]]
     return X, y, extras
 
 
 def regression_mask(y: pd.DataFrame, data_config: dict) -> pd.Series:
     """
-    Rows the regression model learns from: customers who returned AND whose spend is known. The 196 train rows
-    flagged as returning but with no recorded spend stay in the classification task, but have no regression target.
+    Which rows can the regression model learn from?
+    Only customers who bought again (repeat_purchase_90d = 1) AND have a recorded spend.
+
+    Customers who did not return have no spend to learn from, so they are left out.
+    196 training rows are marked as "returned" but have no spend value: they are still used by the
+    classification model, but cannot be used here.
+    Returns True for the rows to keep.
     """
     return (y[data_config["target_clf"]] == 1) & y[data_config["target_reg"]].notna()
 
 
-def split_dev_test(X, y, extras, date_column: str, test_size: float, embargo_days: int):
+def split_trainval_test(X, y, extras, date_column: str, test_size: float, buffer_days: int):
     """
-    Sets the final test set aside CHRONOLOGICALLY, mimicking Kaggle (test = later purchases than train):
+    Sets the final test set aside CHRONOLOGICALLY (test = later purchases than train):
       - locked test set: the most recent `test_size` share of the rows. Never used to fit, tune, compare or choose.
-      - embargo: development rows closer than `embargo_days` to the start of the test period are dropped, because
+      - buffer: trainval rows closer than `buffer_days` to the start of the test period are dropped, because
         their 90-day target window would reach into it.
-      - development set: everything earlier. Returned sorted by date, which is what a time-series CV needs.
-    Returns X_dev, X_test, y_dev, y_test, extras_dev, extras_test.
+      - trainval set: everything earlier, used to train and validate. Returned sorted by date, which is what a
+        time-series CV needs.
+    Returns X_trainval, X_test, y_trainval, y_test, extras_trainval, extras_test.
     """
-    order = extras[date_column].sort_values(kind="stable").index
+    # A row without a date cannot be placed in time, so stop with a clear message instead of guessing
     if extras[date_column].isna().any():
         raise ValueError("Rows without a purchase date cannot be placed in time: drop them before the split.")
-    n_test = int(np.ceil(test_size * len(order)))
-    test_start = extras.loc[order[-n_test], date_column]
-    is_test = extras[date_column] >= test_start
-    is_dev = extras[date_column] <= test_start - pd.Timedelta(days=embargo_days)
-    dev_idx, test_idx = order[is_dev.loc[order].values], order[is_test.loc[order].values]
 
-    def take(obj, idx):
-        return None if obj is None else obj.loc[idx]
-    return (take(X, dev_idx), take(X, test_idx), take(y, dev_idx), take(y, test_idx),
-            take(extras, dev_idx), take(extras, test_idx))
+    # Row labels (the index) sorted from oldest to newest purchase.
+    # kind="stable" keeps the original order among rows with the same date.
+    order = extras[date_column].sort_values(kind="stable").index
+
+    # How many rows go to the locked test set
+    n_test = int(np.ceil(test_size * len(order)))
+
+    # The test period starts at the date of the first row of that block (counting from the end of the sorted rows)
+    test_start = extras.loc[order[-n_test], date_column]
+
+    # Test = every row dated on or after the start. Rows that share the start date are all included,
+    # so the test set can be slightly larger than n_test.
+    is_test = extras[date_column] >= test_start
+
+    # Trainval = rows dated at least `buffer_days` BEFORE the test start.
+    # Rows in the gap between the two are in neither set: they are dropped (the buffer).
+    is_trainval = extras[date_column] <= test_start - pd.Timedelta(days=buffer_days)
+
+    # Turn the True/False masks into lists of row labels, in chronological order
+    trainval_idx, test_idx = order[is_trainval.loc[order].values], order[is_test.loc[order].values]
+
+    # Select the rows with the SAME labels in every table, so X, y and extras stay row-aligned
+    X_trainval, X_test = X.loc[trainval_idx], X.loc[test_idx]
+    extras_trainval, extras_test = extras.loc[trainval_idx], extras.loc[test_idx]
+
+    # y is None when there are no labels, so it needs its own check
+    y_trainval = y.loc[trainval_idx] if y is not None else None
+    y_test = y.loc[test_idx] if y is not None else None
+
+    return X_trainval, X_test, y_trainval, y_test, extras_trainval, extras_test
 
 
 def check_feature_columns(X: pd.DataFrame, preprocessing_config: dict) -> None:
@@ -376,9 +410,6 @@ def check_feature_columns(X: pd.DataFrame, preprocessing_config: dict) -> None:
         raise KeyError(f"Columns listed in config.yaml but not in the data: {missing}")
 
 
-# --------------------------------------------------------------------------------------------------
-# 5. The leak-safe recipe (everything here is FITTED, so it lives inside the model Pipeline)
-# --------------------------------------------------------------------------------------------------
 class Winsorizer(BaseEstimator, TransformerMixin):
     """
     Caps each column at the lower/upper quantiles learned in `fit`. The EDA found that the extreme tails are real
@@ -407,13 +438,15 @@ class Winsorizer(BaseEstimator, TransformerMixin):
 
 
 def _log1p_nonneg(X):
-    """log(1 + x) for x >= 0 (negatives, impossible here, are clipped to 0). Module-level so the model can be saved."""
+    """log(1 + x) for x >= 0 (negatives, impossible here, are clipped to 0)."""
     return np.log1p(np.clip(X, 0, None))
 
-
+##### VER ESTA FUNCAO 
 def _count_encoder(seed):
-    from category_encoders import CountEncoder          # imported only if chosen: keeps the other options dependency-free
+    from category_encoders import CountEncoder         
     return CountEncoder(handle_unknown=0, handle_missing=0)
+
+#################################333
 
 
 _SCALERS = {"none": "passthrough", "standard": StandardScaler, "minmax": MinMaxScaler, "robust": RobustScaler}
@@ -432,6 +465,8 @@ _ENCODERS = {
 }
 
 
+#### acabar de ver esta funcao
+
 def build_preprocessor(preprocessing_config: dict, task: str = "classification") -> ColumnTransformer:
     """
     Factory: the unfitted, leak-safe ColumnTransformer described by config.yaml's `preprocessing` section.
@@ -441,42 +476,58 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
       categorical   impute ("missing" is a category) -> encode
       binary + was_missing flags   passed through untouched
 
-    `task` ("classification" | "regression") only matters for the target encoder. Nothing is fitted here: that
-    happens later, on the training part of each CV fold, because this object sits inside the model's Pipeline.
+    `task` ("classification" | "regression") only matters for the target encoder. Nothing is fitted here
     """
     if task not in ("classification", "regression"):
         raise ValueError("task must be 'classification' or 'regression'")
-    cfg = preprocessing_config
-    imputation = cfg.get("imputation", {})
-    scaler_factory = _SCALERS[cfg["scaler"]]
-    seed = cfg.get("random_state")
 
+    cfg = preprocessing_config                     
+    imputation = cfg.get("imputation", {})         
+    scaler_factory = _SCALERS[cfg["scaler"]]       
+    seed = cfg.get("random_state")                
+
+    # Returns a NEW scaler each time it is called. The numeric and log branches each need their own,
+    # because a scaler stores what it learned and the two branches learn different things.
     def scaler():
+        # "none" -> "passthrough" is a plain string, not a class, so it can't be called: return it as it is
         return scaler_factory() if callable(scaler_factory) else scaler_factory
 
+    # The winsorizing step, as a LIST so it can be added to a pipeline or left out.
     def winsor_step():
         out = cfg.get("outliers", {})
         if out.get("method", "none") == "winsorize":
+            # a step in a Pipeline is a (name, object) pair
             return [("winsorize", Winsorizer(out.get("lower_quantile", 0.01), out.get("upper_quantile", 0.99)))]
-        return []
+        return []   # outliers.method: "none" -> an empty list adds nothing (the + below joins lists)
 
+    # Branch 1: numeric columns. Impute the gaps with the median, cap the extremes, then scale.
     numeric_pipeline = Pipeline(
         [("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median")))]
         + winsor_step() + [("scale", scaler())])
+
+    # Branch 2: skewed money/count columns. Same, with log1p between capping and scaling.
+    # feature_names_out="one-to-one" tells scikit-learn the column names don't change (needed for SHAP later).
     log_pipeline = Pipeline(
         [("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median")))]
         + winsor_step()
         + [("log", FunctionTransformer(_log1p_nonneg, feature_names_out="one-to-one")), ("scale", scaler())])
+
+    # Branch 3: categorical columns. Fill gaps with the text "missing" (its own category), then encode as numbers.
+    # fill_value is only used when the strategy is "constant"; for other strategies it is ignored.
     categorical_pipeline = Pipeline([
         ("impute", SimpleImputer(strategy=imputation.get("categorical_strategy", "most_frequent"),
                                  fill_value=imputation.get("categorical_fill_value", "missing"))),
-        ("encode", _ENCODERS[cfg["encoder"]](seed, task)),
+        ("encode", _ENCODERS[cfg["encoder"]](seed, task)),   # look the encoder up in the menu and build it
     ])
+
+    # Names of the flag columns created earlier by add_missingness_indicators
     indicator_cols = [f"{c}_was_missing" for c in cfg.get("missing_indicator_sources", [])]
 
+    # Put the branches together. Each entry is (name, what to do, which columns).
+    # Columns not listed anywhere are dropped (the ColumnTransformer default), which is why X can hold extra columns.
     return ColumnTransformer([
         ("numeric", numeric_pipeline, cfg["numeric_features"]),
         ("log", log_pipeline, cfg["log_features"]),
         ("categorical", categorical_pipeline, cfg["categorical_features"]),
-        ("flags", "passthrough", cfg.get("binary_features", []) + indicator_cols),
+        ("flags", "passthrough", cfg.get("binary_features", []) + indicator_cols),   # 0/1 columns: no change
     ])
