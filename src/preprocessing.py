@@ -91,13 +91,26 @@ def apply_ordering_rules(df: pd.DataFrame, rules: list) -> pd.DataFrame:
 
     return pd.DataFrame(report_rows)
 
+def canonicalize_categories(df: pd.DataFrame, columns_and_maps: dict) -> pd.DataFrame:
+    """Replaces each label by its code using the {column: {label: code}} mapping from config.yaml."""
+    out = df.copy()
+    for col, mapping in columns_and_maps.items():
+        if col in out.columns:
+            cleaned = out[col].astype("string").str.strip()          # remove stray spaces
+            mapped = cleaned.str.lower().map(mapping)                # lookup is case-insensitive; unknown -> missing
+            result = mapped.fillna(cleaned)                          # unknown labels keep their original text
+            out[col] = result.astype(object).where(result.notna(), np.nan)   # pd.NA -> np.nan for sklearn
+    return out
 
-#### VER ESTA FUNCÃO, VER SE EXTRAI O NOMES CORRECTAMENTE 
 def extract_category_codes(df: pd.DataFrame, columns: list) -> pd.DataFrame:
     """
-    "Maybe Tomorrow Payment 7" -> "7", "Region RG37: We Will See Later" -> "37". The surrounding text is the same
-    for every category of a column, so only the first run of digits is kept. NaN stays NaN (`.str.extract` never
-    turns a missing value into the text "nan").
+    Keeps only the category code of each label: "Maybe Tomorrow Payment 7" -> "7",
+    "Region RG37: We Will See Later" -> "37". The surrounding text is the same for every category of a column,
+    so only the first run of digits is kept. NaN stays NaN (`.str.extract` never turns a missing value into
+    the text "nan").
+
+    Which columns it is applied to is set by `category_code_columns` in config.yaml.
+    Columns with an explicit mapping in `canonical_categories`are handled by `canonicalize_categories`.
     """
     out = df.copy()
     for col in columns:
@@ -121,7 +134,6 @@ def recompute_missing(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
             out.loc[can_fill, col] = out.loc[can_fill, num] / out.loc[can_fill, den]
     return out
 
-##########################################################################################################
 
 def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "prior_purchase_count") -> pd.DataFrame:
     """
@@ -148,7 +160,7 @@ def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "pri
 
             # Fill those rows with 0. Values that already exist are never overwritten.
             out.loc[structural, col] = 0.0
-#####################################################################################
+
 
 def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) -> pd.DataFrame:
     """
@@ -160,7 +172,7 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
     5. drop redundant columns.
     """
     out = df.copy()
-    out[date_column] = pd.to_datetime(out[date_column], errors="coerce")          # ISO yyyy-mm-dd in the files
+    out[date_column] = pd.to_datetime(out[date_column], errors="coerce")       
     out = extract_category_codes(out, diagnostics_config.get("category_code_columns", []))
 
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
@@ -280,38 +292,22 @@ def prepare_dataset(df_raw: pd.DataFrame, clients: pd.DataFrame, config: dict, t
     `training=True` (labelled train file only) also drops the empty rows and duplicates; with `training=False`
     every input row comes out, in the same order.
     """
-    # Pull out the two config sections used below
+
     data_cfg, diag_cfg = config["data"], config["diagnostics"]
 
-    # rename the columns to consistent English (mapping is in config.yaml)
     df = rename_columns(df_raw, data_cfg["column_mapping"])
 
-    # remove rows. Only allowed on the training set.
-    if training:
-        # Columns that are NOT counted when deciding whether a row is "empty": the targets and the keys.
-        ignore = [data_cfg["target_clf"], data_cfg["target_reg"], data_cfg["id_column"], data_cfg["customer_column"]]
-
-        # Drop rows where at least 70% of the remaining columns are missing
-        df = drop_empty_rows(df, diag_cfg["max_missing_row_share"], ignore)
-
-        # Drop exact duplicate rows and repeated IDs (none were found in this data)
-        df = drop_duplicate_rows(df, data_cfg["id_column"])
-
-
-##### VER ESTA PARTE DO MARGE ######################33
-
-    # add the customer columns from clientes.csv. This comes after the empty-row check on purpose:
-    # the client columns would be filled for those rows and dilute their share of missing values.
-    # The merge never changes the number of rows (it raises an error if it would).
     df = merge_clients(df, clients, data_cfg["customer_column"], diag_cfg.get("redundant_client_columns"))
 
-    # apply the cleaning rules (dates, category codes, invalid values, logical rules, structural gaps).
+    # remove rows. Only allowed on the training set
+    if training:
+        df = drop_empty_rows(df, diag_cfg["max_missing_row_share"], ignore_columns=[])
+        df = drop_duplicate_rows(df, data_cfg["id_column"])
+
     df = clean_dataset(df, diag_cfg, data_cfg["date_column"])
 
-    # Step 5: add the engineered features (ratios, flags, date parts). Needs the cleaned columns, so it comes after step 4.
     df = add_engineered_features(df, config["features"])
 
-    # Step 6: add the `_was_missing` flags.
     return add_missingness_indicators(df, config["preprocessing"]["missing_indicator_sources"])
 
 def split_features_target(df: pd.DataFrame, data_config: dict):
@@ -335,8 +331,9 @@ def split_features_target(df: pd.DataFrame, data_config: dict):
     # extras: identifiers and date, kept aside for traceability, the chronological split and group analysis, never as features.
     extras = df[id_columns + [date_column]].copy()
 
+    # Columns that must NOT reach the model: targets (would leak the answer), identifiers, the raw date,
+    # and anything listed in drop_columns. A set merges the lists and removes duplicates.
     drop = set(targets) | set(data_config.get("drop_columns", [])) | set(id_columns) | {date_column}
-
     X = df[[c for c in df.columns if c not in drop]]
     return X, y, extras
 
@@ -441,19 +438,12 @@ def _log1p_nonneg(X):
     """log(1 + x) for x >= 0 (negatives, impossible here, are clipped to 0)."""
     return np.log1p(np.clip(X, 0, None))
 
-##### VER ESTA FUNCAO 
 def _count_encoder(seed):
     from category_encoders import CountEncoder         
     return CountEncoder(handle_unknown=0, handle_missing=0)
 
-#################################333
-
-
 _SCALERS = {"none": "passthrough", "standard": StandardScaler, "minmax": MinMaxScaler, "robust": RobustScaler}
 
-# Target encoding uses sklearn's TargetEncoder, which cross-fits: each training row is encoded with category means
-# computed on the OTHER internal folds, never with its own label. Categories unseen at predict time (e.g. commercial
-# zone 1 and warehouse 2 only appear in the test period) get the overall target mean.
 _ENCODERS = {
     "onehot": lambda seed, task: OneHotEncoder(handle_unknown="ignore", sparse_output=False),
     "ordinal": lambda seed, task: OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1),
@@ -464,8 +454,6 @@ _ENCODERS = {
         else TargetEncoder(target_type="continuous", cv=KFold(5, shuffle=True, random_state=seed))),
 }
 
-
-#### acabar de ver esta funcao
 
 def build_preprocessor(preprocessing_config: dict, task: str = "classification") -> ColumnTransformer:
     """
@@ -489,7 +477,6 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
     # Returns a NEW scaler each time it is called. The numeric and log branches each need their own,
     # because a scaler stores what it learned and the two branches learn different things.
     def scaler():
-        # "none" -> "passthrough" is a plain string, not a class, so it can't be called: return it as it is
         return scaler_factory() if callable(scaler_factory) else scaler_factory
 
     # The winsorizing step, as a LIST so it can be added to a pipeline or left out.
@@ -498,21 +485,21 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
         if out.get("method", "none") == "winsorize":
             # a step in a Pipeline is a (name, object) pair
             return [("winsorize", Winsorizer(out.get("lower_quantile", 0.01), out.get("upper_quantile", 0.99)))]
-        return []   # outliers.method: "none" -> an empty list adds nothing (the + below joins lists)
+        return []   # outliers.method: "none" -> an empty list adds nothing
 
-    # Branch 1: numeric columns. Impute the gaps with the median, cap the extremes, then scale.
+    # numeric columns. Impute the gaps with the median, cap the extremes, then scale.
     numeric_pipeline = Pipeline(
         [("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median")))]
         + winsor_step() + [("scale", scaler())])
 
-    # Branch 2: skewed money/count columns. Same, with log1p between capping and scaling.
+    # skewed money/count columns. Same, with log1p between capping and scaling.
     # feature_names_out="one-to-one" tells scikit-learn the column names don't change (needed for SHAP later).
     log_pipeline = Pipeline(
         [("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median")))]
         + winsor_step()
         + [("log", FunctionTransformer(_log1p_nonneg, feature_names_out="one-to-one")), ("scale", scaler())])
 
-    # Branch 3: categorical columns. Fill gaps with the text "missing" (its own category), then encode as numbers.
+    # categorical columns. Fill gaps with the text "missing", then encode as numbers.
     # fill_value is only used when the strategy is "constant"; for other strategies it is ignored.
     categorical_pipeline = Pipeline([
         ("impute", SimpleImputer(strategy=imputation.get("categorical_strategy", "most_frequent"),
@@ -523,11 +510,11 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
     # Names of the flag columns created earlier by add_missingness_indicators
     indicator_cols = [f"{c}_was_missing" for c in cfg.get("missing_indicator_sources", [])]
 
-    # Put the branches together. Each entry is (name, what to do, which columns).
+    # Put the branches together.
     # Columns not listed anywhere are dropped (the ColumnTransformer default), which is why X can hold extra columns.
     return ColumnTransformer([
         ("numeric", numeric_pipeline, cfg["numeric_features"]),
         ("log", log_pipeline, cfg["log_features"]),
         ("categorical", categorical_pipeline, cfg["categorical_features"]),
-        ("flags", "passthrough", cfg.get("binary_features", []) + indicator_cols),   # 0/1 columns: no change
+        ("flags", "passthrough", cfg.get("binary_features", []) + indicator_cols), 
     ])
