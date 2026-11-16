@@ -290,3 +290,39 @@ cv:
   type: "time_series"
   n_splits: 5
   gap_days: 90
+
+  model:
+  classification:
+    type: "hist_gradient_boosting"   # dummy | logistic_regression | decision_tree | random_forest | gradient_boosting | hist_gradient_boosting | xgboost
+    params:
+      max_iter: 300
+      learning_rate: 0.05
+      max_leaf_nodes: 31
+      random_state: 42
+  regression:
+    type: "hist_gradient_boosting"   # dummy | ridge | lasso | decision_tree | random_forest | gradient_boosting | hist_gradient_boosting | xgboost
+    log_target: true                 # fits in log1p(spend_next_90d) space and maps back via expm1
+    params:
+      max_iter: 300
+      learning_rate: 0.05
+      max_leaf_nodes: 31
+      random_state: 42
+
+feature_selection:
+  enabled: false
+  min_votes: 2
+  random_state: 42
+
+evaluation:
+  classification:
+    metrics: ["roc_auc", "average_precision", "f1", "accuracy"]
+    selection_metric: "roc_auc"
+    threshold: 0.50
+  regression:
+    metrics: ["neg_root_mean_squared_error", "neg_mean_absolute_error", "r2"]
+    selection_metric: "neg_root_mean_squared_error"
+
+results:
+  dir: "results"
+  scores_path: "results/runs.csv"
+  submission_path: "results/submission.csv"
