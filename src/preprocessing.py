@@ -161,6 +161,8 @@ def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "pri
             # Fill those rows with 0. Values that already exist are never overwritten.
             out.loc[structural, col] = 0.0
 
+    return out
+
 
 def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) -> pd.DataFrame:
     """

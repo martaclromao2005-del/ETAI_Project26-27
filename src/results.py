@@ -1,4 +1,4 @@
-"""Saving each run: its scores to the runs table, its full report to disk, and test submissions."""
+"""Saving each run: its scores to the runs table, its full report to disk, and the prediction files."""
 import os
 
 import numpy as np
@@ -16,84 +16,74 @@ def save_scores(path: str, row: dict) -> pd.DataFrame:
 
 def save_run(results_dir: str, run: str, config: dict, report_text: str, task: str = "classification") -> str:
     """
-    Writes the run's settings and full report to `results_dir/run_<run>.txt` (the folder is
-    created if needed) and returns the path.
+    Writes the run's settings and full report to `results_dir/run_<run>.txt` (the folder is created if needed)
+    and returns the path. `task` selects the model and evaluation sections of the config.
     """
     os.makedirs(results_dir, exist_ok=True)
     path = os.path.join(results_dir, f"run_{run}.txt")
 
-    cv = config["cv"]
-    model_cfg = config["model"][task] if task in config.get("model", {}) else config["model"]
+    cv, model, evaluation = config["cv"], config["model"][task], config["evaluation"][task]
     tuning = config.get("tuning", {})
-    tuning_line = (
-        f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} folds, nested CV  "
-        f"random_state={tuning['random_state']}"
-        if tuning.get("enabled")
-        else "off"
-    )
+    tuning_line = (f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} inner folds, nested CV  "
+                   f"random_state={tuning['random_state']}" if tuning.get("enabled") else "off")
     selection = config.get("feature_selection") or {}
-    selection_line = (
-        f"VoteSelector, min_votes={selection.get('min_votes', 2)} (before tuning)"
-        if selection.get("enabled")
-        else "off"
-    )
-    cv_desc = (
-        f"{cv['n_splits']} time-series folds (gap_days={cv.get('gap_days', 90)})"
-        if cv.get("type") == "time_series"
-        else f"{cv['n_splits']} stratified folds  shuffle={cv.get('shuffle', True)}  random_state={cv.get('random_state')}"
-    )
+    selection_line = (f"VoteSelector, min_votes={selection.get('min_votes', 2)} (inside the pipeline)"
+                      if selection.get("enabled") else "off")
+    prep = config["preprocessing"]
     header = (
         f"Run: {run}  (task: {task})\n"
-        f"Model: {model_cfg['type']}  params={model_cfg.get('params')}\n"
-        f"Preprocessing: encoder={config['preprocessing']['encoder']}  "
-        f"scaler={config['preprocessing']['scaler']}\n"
-        f"CV: {cv_desc}\n"
-        f"Locked test set: size={config['test_set']['size']}  "
-        f"buffer_days={config['test_set'].get('buffer_days', 90)}  (not evaluated during tuning)\n"
+        f"Model: {model['type']}  params={model.get('params')}"
+        + (f"  log_target={model.get('log_target')}" if task == "regression" else "") + "\n"
+        f"Preprocessing: encoder={prep['encoder']}  scaler={prep['scaler']}  "
+        f"outliers={prep.get('outliers', {}).get('method', 'none')}  "
+        f"imputation={prep.get('imputation', {}).get('numeric_strategy')}\n"
+        f"CV: {cv['n_splits']} {cv.get('type', 'time_series')} folds  gap_days={cv.get('gap_days')}\n"
+        f"Metrics: {evaluation['metrics']}  selection metric: {evaluation['selection_metric']}\n"
         f"Feature selection: {selection_line}\n"
         f"Tuning: {tuning_line}\n"
+        f"Locked test set: latest {config['test_set']['size']:.0%} of the rows, "
+        f"buffer={config['test_set']['buffer_days']} days (assessed once at the end; never used to fit, tune or choose)\n"
         + "=" * 60 + "\n\n"
     )
-
     with open(path, "w", encoding="utf-8") as f:
         f.write(header + report_text)
     return path
 
 
-def save_submission(
-    path: str,
-    extras_test: pd.DataFrame,
-    clf_proba: np.ndarray,
-    reg_pred: np.ndarray,
-    data_config: dict,
-    threshold: float = 0.5,
-) -> pd.DataFrame:
+def _with_suffix(path: str, suffix: str) -> str:
+    root, ext = os.path.splitext(path)
+    return f"{root}{suffix}{ext}"
+
+
+def save_submission(path: str, extras_test: pd.DataFrame, clf_proba, reg_pred, data_config: dict,
+                    threshold: float = 0.5) -> pd.DataFrame:
     """
-    Builds coherent predictions for `test.csv`:
-      - `repeat_purchase_90d`: 1 if `clf_proba >= threshold` else 0
-      - `spend_next_90d`: predicted EUR spend if predicted to return, else 0.0
-    Writes the Kaggle 2-column file (`ID,repeat_purchase_90d`) to `path` and the full joint
-    forecast alongside it (`<stem>_full.csv`). Returns the full predictions DataFrame.
+    Writes the prediction files and returns the full predictions table (one row per input row, sorted by ID).
+
+      path                      Kaggle file: ID, repeat_purchase_90d (0/1 at `threshold`)
+      <path>_spend.csv          ID, repeat_purchase_90d, spend_next_90d -- ONLY rows predicted to return
+      <path>_full.csv           every row: label, probability, spend if she returns, expected spend
+                                (probability x spend), for the dashboard and the client interface
+
+    The regression model learned only from returning customers, so its output is the spend GIVEN a return;
+    it is reported (clipped at 0 EUR) only for rows the classifier predicts to return.
     """
+    id_col, clf_target, reg_target = data_config["id_column"], data_config["target_clf"], data_config["target_reg"]
+    proba = np.asarray(clf_proba, dtype=float)
+    label = (proba >= threshold).astype(int)
+    spend_if_returns = np.clip(np.asarray(reg_pred, dtype=float), 0, None)
+
+    preds = pd.DataFrame({
+        id_col: extras_test[id_col].to_numpy(),
+        clf_target: label,
+        "repeat_probability": proba,
+        reg_target: np.where(label == 1, spend_if_returns, np.nan),
+        "spend_if_returns": spend_if_returns,
+        "expected_spend": proba * spend_if_returns,
+    }).sort_values(id_col).reset_index(drop=True)
+
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    id_col = data_config["id_column"]
-    clf_col = data_config["target_clf"]
-    reg_col = data_config["target_reg"]
-
-    will_return = (np.asarray(clf_proba) >= threshold).astype(int)
-    coherent_spend = np.where(will_return == 1, np.clip(np.asarray(reg_pred, dtype=float), 0.0, None), 0.0)
-
-    full_df = pd.DataFrame({
-        id_col: extras_test[id_col].values,
-        clf_col: will_return,
-        f"{clf_col}_prob": np.round(clf_proba, 6),
-        reg_col: np.round(coherent_spend, 2),
-    })
-
-    # Kaggle-compliant submission (ID, repeat_purchase_90d)
-    full_df[[id_col, clf_col]].to_csv(path, index=False)
-
-    # Joint classification + regression forecast
-    base, ext = os.path.splitext(path)
-    full_df.to_csv(f"{base}_full{ext or '.csv'}", index=False)
-    return full_df
+    preds[[id_col, clf_target]].to_csv(path, index=False)
+    preds.loc[preds[clf_target] == 1, [id_col, clf_target, reg_target]].to_csv(_with_suffix(path, "_spend"), index=False)
+    preds.to_csv(_with_suffix(path, "_full"), index=False)
+    return preds
