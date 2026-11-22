@@ -3,6 +3,9 @@ Evaluation on the development set: purged time-series cross-validation of the wh
 metrics, out-of-fold predictions and reports (classification and regression), a performance-by-group check,
 a paired comparison of two models and the one-off report on the locked test set.
 """
+import copy
+import time
+
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -12,10 +15,10 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import StratifiedKFold, cross_validate
 
+from src.model import build_pipeline
+from src.preprocessing import _NUMERIC_IMPUTERS
 
-# --------------------------------------------------------------------------------------------------------------
-# Cross-validation splitter
-# --------------------------------------------------------------------------------------------------------------
+
 class PurgedTimeSeriesSplit:
     """
     Expanding-window CV with a purge gap, driven by purchase dates (passed as `groups`).
@@ -121,6 +124,26 @@ def cv_test_train_ratio(cv, X, groups=None) -> float:
     return float(np.mean([len(v) / len(t) for t, v in cv.split(X, groups=groups)]))
 
 
+def compare_numeric_imputers(config: dict, X, y, cv, scorers: dict, selection_metric: str, groups=None,
+                             task: str = "classification", strategies: list = None) -> pd.DataFrame:
+    """
+    Cross-validates the whole pipeline once per `numeric_strategy` (everything else as in `config`; feature selection
+    off, so only the imputer changes) and returns the mean and std of `selection_metric` over the folds and the time
+    it took. The imputer is fitted on the training part of every fold, so nothing leaks from the validation rows.
+    """
+    rows = []
+    for strategy in strategies or list(_NUMERIC_IMPUTERS):
+        preprocessing = copy.deepcopy(config["preprocessing"])
+        preprocessing["imputation"]["numeric_strategy"] = strategy
+        pipeline = build_pipeline(preprocessing, config["model"][task], None, task)
+        start = time.time()
+        fold_scores, _, _ = cross_validate_pipeline(pipeline, X, y, cv, scorers, selection_metric,
+                                                    groups=groups, task=task)
+        rows.append({"numeric_strategy": strategy, f"mean {selection_metric}": fold_scores["validation"].mean(),
+                     "std": fold_scores["validation"].std(ddof=1), "seconds": time.time() - start})
+    return pd.DataFrame(rows)
+
+
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
     """Per-fold table and the mean and std of every metric, as text."""
     lines = [
@@ -149,9 +172,6 @@ def corrected_paired_test(scores_a, scores_b, test_train_ratio: float) -> dict:
             "p_value": float(2 * stats.t.sf(abs(t), df=k - 1))}
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Reports
-# --------------------------------------------------------------------------------------------------------------
 def oof_classification_report(y_true, oof_proba, threshold: float = 0.5,
                               title: str = "Out-of-fold predictions, development set") -> str:
     """Confusion matrix and classification report of the out-of-fold predictions, as text."""

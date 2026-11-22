@@ -7,6 +7,9 @@ data:
   train_path: "Project_data/Train.csv"
   test_path: "Project_data/test.csv"
   clients_path: "Project_data/clientes.csv"
+
+ ############################################################33
+
   id_column: "ID"
   customer_column: "customer_id"
   date_column: "purchase_date"
@@ -14,7 +17,6 @@ data:
   target_reg: "spend_next_90d"                      # regression target (defined only for customers who return)
   group_column: "is_first_purchase"                 # never tuned on; used only for the performance-by-group report
   drop_columns: ["ID", "customer_id"]               # kept in the data, never used as features
-  # Portuguese / mixed column names
   column_mapping:
     "Total a Pagar": "total_amount_due"
     "Total Bruto": "gross_total"
@@ -27,7 +29,7 @@ data:
     "N_ Detalhes": "detail_count"
 
 # Locked test set: the most recent `size` share of the training rows. Never used to fit, tune or choose
-# anything; assessed once, after every choice is made. Do not change once set.
+# anything; assessed once, after every choice is made.
 test_set:
   size: 0.15
   buffer_days: 90                                   # development rows closer than this to the test period are dropped
@@ -44,25 +46,23 @@ evaluation:
   classification:
     metrics: ["roc_auc", "average_precision", "f1", "accuracy"]
     selection_metric: "roc_auc"
-    threshold: 0.50                                 # decision threshold, or "auto" = the F1-maximising one on the out-of-fold probabilities
+    threshold: 0.50    ###########3 SEE THIS                             # decision threshold, or "auto" = the F1-maximising one on the out-of-fold probabilities
   regression:
     metrics: ["neg_root_mean_squared_error", "neg_mean_absolute_error", "r2"]
     selection_metric: "neg_root_mean_squared_error"
 
 diagnostics:
-  # Columns dropped before modelling: pure noise, empty, or constant/unique per customer
   redundant_columns: [
     "random_noise", "customer_type", "company_name", "address",
-    "warehouse", "commercial_zone", "country_or_region"
+    "warehouse", "commercial_zone", "country_or_region",
+    "commercial_region", "island", "municipality", "city", "postal_code"
   ]
   redundant_client_columns: ["street"]
-
-  # Count columns that arrive as float because of missing values
+  # columns that arrive as float because of missing values
   int_columns: [
     "detail_count", "invoice_count_current_purchase",
     "purchase_count_30d", "purchase_count_90d", "purchase_count_180d", "purchase_count_365d"
   ]
-
   # Impossible values and 1e9 sentinels become NaN (safe on the Kaggle test rows too)
   validity_rules:
     days_since_previous_purchase: {min: 0}
@@ -86,11 +86,11 @@ diagnostics:
     prior_std_purchase_value: 1
     prior_mean_gap_days: 1
     prior_std_gap_days: 2
+    spend_365d: 0                                   # first purchase: no past spend (its shorter spend windows are all 0)
 
   recompute:
     prior_mean_purchase_value: {numerator: "prior_total_spend", denominator: "prior_purchase_count"}
 
-  # Category labels -> clean codes
   canonical_categories:
     payment_type:
       "maybe tomorrow payment 1": "1"
@@ -203,9 +203,8 @@ diagnostics:
       "ctrl z series 2": "2"
       "ctrl z series 3": "3"
 
-  category_code_columns: [
-    "commercial_region", "island", "municipality", "city", "postal_area", "postal_code"
-  ]
+  # Customer-table column that is kept: only the first run of digits of the label is kept
+  category_code_columns: ["postal_area"]
 
   max_missing_row_share: 0.70                       # training rows with this share of predictors missing are dropped
 
@@ -240,36 +239,40 @@ preprocessing:
     - spend_ratio_90_365
     - count_ratio_90_365
     - current_vs_prior_mean
+
+    ######## SEE THESE FEATURES BELOW
+
+  # EDA: of the payment variables only total_amount_due is kept. gross_total, net_total, total_tax and cost stay in
+  # the table only because discount_rate, margin_rate and tax_rate are built from them.
   log_features:                                     # right-skewed money / count columns: capped, log1p, scaled
     - total_amount_due
-    - gross_total
-    - net_total
-    - total_tax
     - shipping_cost
     - line_discount
     - global_discount
-    - cost
     - detail_count
     - spend_per_detail
-    - prior_total_spend
     - prior_mean_purchase_value
     - prior_std_purchase_value
     - prior_min_purchase_value
     - prior_max_purchase_value
+  # Spend columns: log1p, gaps filled with KNN (EDA: the missing spend_365d look completely at random), capped, scaled
+  knn_features:
     - spend_30d
     - spend_90d
     - spend_180d
     - spend_365d
+    - prior_total_spend
   categorical_features: [
-    "payment_type", "salesperson", "transport_method", "document_series",
-    "commercial_region", "island", "municipality", "city", "postal_area", "postal_code"
+    "payment_type", "salesperson", "transport_method", "document_series", "postal_area"
   ]
   binary_features: ["is_first_purchase", "has_shipping", "has_discount"]
   missing_indicator_sources: ["days_since_previous_purchase", "spend_365d", "payment_type"]   # get a <col>_was_missing flag
   random_state: 42                                  # target encoder's internal folds
   imputation:
-    numeric_strategy: "median"                      # median | mean | knn
-    knn_neighbors: 5
+    numeric_strategy: "median"                      # median | mean | knn | iterative | random_forest
+    knn_neighbors: 5                                # used by numeric_strategy "knn" and by knn_features
+    max_iter: 5                                     # iterative, random_forest
+    n_estimators: 20                                # random_forest: trees per column (slow: 50 trees took ~1 min per fit)
     categorical_strategy: "constant"
     categorical_fill_value: "missing"
   outliers:
@@ -293,6 +296,9 @@ model:
     # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
     # gradient_boosting:      {random_state: 42}
     # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
+
+     ###################### SEE THESE MODELS 
+     
     # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
     # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
   regression:
@@ -307,6 +313,9 @@ model:
     # adaboost:               {max_depth: 3, n_estimators: 200, learning_rate: 0.5, random_state: 42}
     # gradient_boosting:      {random_state: 42}
     # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
+ 
+ ###################### SEE THESE MODELS 
+
     # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
     # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
 

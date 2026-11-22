@@ -18,7 +18,9 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.experimental import enable_iterative_imputer  # noqa: F401  (makes IterativeImputer importable)
+from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import (
@@ -164,10 +166,22 @@ def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "pri
     return out
 
 
+def convert_integer_columns(df: pd.DataFrame, columns: list) -> pd.DataFrame:
+    """
+    Counts that were loaded as float (the empty rows of the training file contain missing values) -> integer.
+    Only done when the column has no missing value and every value is a whole number, so nothing is rounded or lost.
+    """
+    out = df.copy()
+    for col in columns:
+        if col in out.columns and out[col].notna().all() and (out[col] % 1 == 0).all():
+            out[col] = out[col].astype("int64")
+    return out
+
+
 def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) -> pd.DataFrame:
     """
     Applies the cleaning rules in `diagnostics_config`, in this order: 
-    1. parse the date, extract category codes,
+    1. parse the date, convert the count columns to integers, label -> code for the categorical columns,
     2. impossible values -> NaN, broken logical rules -> NaN,
     3. recompute what is derivable,
     4. fill structural gaps,
@@ -175,6 +189,8 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
     """
     out = df.copy()
     out[date_column] = pd.to_datetime(out[date_column], errors="coerce")       
+    out = convert_integer_columns(out, diagnostics_config.get("int_columns", []))
+    out = canonicalize_categories(out, diagnostics_config.get("canonical_categories", {}))
     out = extract_category_codes(out, diagnostics_config.get("category_code_columns", []))
 
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
@@ -401,7 +417,7 @@ def split_trainval_test(X, y, extras, date_column: str, test_size: float, buffer
 
 def check_feature_columns(X: pd.DataFrame, preprocessing_config: dict) -> None:
     """Fails early, with the names, if a column listed in config.yaml's `preprocessing` section is not in X."""
-    wanted = [c for key in ["numeric_features", "log_features", "categorical_features", "binary_features"]
+    wanted = [c for key in ["numeric_features", "log_features", "knn_features", "categorical_features", "binary_features"]
               for c in preprocessing_config.get(key, [])]
     wanted += [f"{c}_was_missing" for c in preprocessing_config.get("missing_indicator_sources", [])]
     missing = [c for c in wanted if c not in X.columns]
@@ -440,16 +456,34 @@ def _log1p_nonneg(X):
     """log(1 + x) for x >= 0 (negatives, impossible here, are clipped to 0)."""
     return np.log1p(np.clip(X, 0, None))
 
-def _count_encoder(seed):
-    from category_encoders import CountEncoder         
-    return CountEncoder(handle_unknown=0, handle_missing=0)
+class CountEncoder(BaseEstimator, TransformerMixin):
+    """
+    Replaces each category by how many TRAINING rows have it. A category never seen in training gets 0.
+    Written here, with pandas, so no extra library is needed.
+    """
+
+    def fit(self, X, y=None):
+        X = pd.DataFrame(X)
+        self.counts_ = [X.iloc[:, j].value_counts() for j in range(X.shape[1])]
+        self.n_features_in_ = X.shape[1]
+        return self
+
+    def transform(self, X):
+        X = pd.DataFrame(X)
+        return np.column_stack([X.iloc[:, j].map(self.counts_[j]).fillna(0).to_numpy(dtype=float)
+                                for j in range(X.shape[1])])
+
+    def get_feature_names_out(self, input_features=None):
+        if input_features is None:
+            input_features = [f"x{i}" for i in range(self.n_features_in_)]
+        return np.asarray(input_features, dtype=object)
 
 _SCALERS = {"none": "passthrough", "standard": StandardScaler, "minmax": MinMaxScaler, "robust": RobustScaler}
 
 _ENCODERS = {
     "onehot": lambda seed, task: OneHotEncoder(handle_unknown="ignore", sparse_output=False),
     "ordinal": lambda seed, task: OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1),
-    "count": lambda seed, task: _count_encoder(seed),
+    "count": lambda seed, task: CountEncoder(),
     "target": lambda seed, task: (
         TargetEncoder(target_type="binary", cv=StratifiedKFold(5, shuffle=True, random_state=seed))
         if task == "classification"
@@ -457,12 +491,29 @@ _ENCODERS = {
 }
 
 
+# Menu of imputers for the numeric columns, chosen by `imputation.numeric_strategy` in config.yaml (same idea as
+# _SCALERS and _ENCODERS). Each entry gets the `imputation` section of the config and a seed. All of them learn from the
+# feature columns only, never from the target, so they also run on data to predict. "iterative" is MICE with ONE
+# completed dataset; "random_forest" is the missForest idea (each column predicted from the others by a random forest).
+_NUMERIC_IMPUTERS = {
+    "median": lambda cfg, seed: SimpleImputer(strategy="median"),
+    "mean": lambda cfg, seed: SimpleImputer(strategy="mean"),
+    "knn": lambda cfg, seed: KNNImputer(n_neighbors=cfg.get("knn_neighbors", 5)),
+    "iterative": lambda cfg, seed: IterativeImputer(max_iter=cfg.get("max_iter", 10), random_state=seed),
+    "random_forest": lambda cfg, seed: IterativeImputer(
+        estimator=RandomForestRegressor(n_estimators=cfg.get("n_estimators", 50), min_samples_leaf=5,
+                                        random_state=seed, n_jobs=-1),
+        max_iter=cfg.get("max_iter", 10), random_state=seed),
+}
+
+
 def build_preprocessor(preprocessing_config: dict, task: str = "classification") -> ColumnTransformer:
     """
     Factory: the unfitted, leak-safe ColumnTransformer described by config.yaml's `preprocessing` section.
 
-      numeric       impute -> [winsorize] -> scale
-      log_features  impute -> [winsorize] -> log1p -> scale        (right-skewed money / count columns)
+      numeric       [winsorize] -> scale -> impute
+      log_features  [winsorize] -> log1p -> scale -> impute        (right-skewed money / count columns)
+      knn_features  log1p -> [winsorize] -> scale -> KNN impute    (spend columns: gaps filled from similar customers)
       categorical   impute ("missing" is a category) -> encode
       binary + was_missing flags   passed through untouched
 
@@ -475,6 +526,14 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
     imputation = cfg.get("imputation", {})         
     scaler_factory = _SCALERS[cfg["scaler"]]       
     seed = cfg.get("random_state")                
+
+    # The imputer for numeric columns, looked up in the _NUMERIC_IMPUTERS menu (numeric_strategy in config.yaml).
+    numeric_strategy = imputation.get("numeric_strategy", "median")
+    if numeric_strategy not in _NUMERIC_IMPUTERS:
+        raise ValueError(f"Unknown numeric_strategy: {numeric_strategy}. Options: {list(_NUMERIC_IMPUTERS)}")
+
+    def numeric_imputer():
+        return _NUMERIC_IMPUTERS[numeric_strategy](imputation, seed)
 
     # Returns a NEW scaler each time it is called. The numeric and log branches each need their own,
     # because a scaler stores what it learned and the two branches learn different things.
@@ -489,17 +548,26 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
             return [("winsorize", Winsorizer(out.get("lower_quantile", 0.01), out.get("upper_quantile", 0.99)))]
         return []   # outliers.method: "none" -> an empty list adds nothing
 
-    # numeric columns. Impute the gaps with the median, cap the extremes, then scale.
+    # numeric columns. Cap the extremes, scale, then impute the gaps. The imputer comes LAST because KNN and
+    # iterative imputers measure distances / fit regressions, so every column must already be on one scale
+    # (the winsorizer and the scalers ignore missing values when they learn their limits).
     numeric_pipeline = Pipeline(
-        [("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median")))]
-        + winsor_step() + [("scale", scaler())])
+        winsor_step() + [("scale", scaler()), ("impute", numeric_imputer())])
 
     # skewed money/count columns. Same, with log1p between capping and scaling.
     # feature_names_out="one-to-one" tells scikit-learn the column names don't change (needed for SHAP later).
     log_pipeline = Pipeline(
-        [("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median")))]
+        winsor_step()
+        + [("log", FunctionTransformer(_log1p_nonneg, feature_names_out="one-to-one")), ("scale", scaler()),
+           ("impute", numeric_imputer())])
+
+    # spend columns whose gaps are filled from the most similar customers (KNN). log1p comes first so the distances
+    # are not dominated by the biggest amounts. The neighbours are found among TRAINING rows only.
+    knn_features = cfg.get("knn_features", [])
+    knn_pipeline = Pipeline(
+        [("log", FunctionTransformer(_log1p_nonneg, feature_names_out="one-to-one"))]
         + winsor_step()
-        + [("log", FunctionTransformer(_log1p_nonneg, feature_names_out="one-to-one")), ("scale", scaler())])
+        + [("scale", scaler()), ("impute", KNNImputer(n_neighbors=imputation.get("knn_neighbors", 5)))])
 
     # categorical columns. Fill gaps with the text "missing", then encode as numbers.
     # fill_value is only used when the strategy is "constant"; for other strategies it is ignored.
@@ -514,9 +582,41 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
 
     # Put the branches together.
     # Columns not listed anywhere are dropped (the ColumnTransformer default), which is why X can hold extra columns.
-    return ColumnTransformer([
+    branches = [
         ("numeric", numeric_pipeline, cfg["numeric_features"]),
         ("log", log_pipeline, cfg["log_features"]),
         ("categorical", categorical_pipeline, cfg["categorical_features"]),
-        ("flags", "passthrough", cfg.get("binary_features", []) + indicator_cols), 
-    ])
+        ("flags", "passthrough", cfg.get("binary_features", []) + indicator_cols),
+    ]
+    if knn_features:
+        branches.insert(2, ("knn", knn_pipeline, knn_features))
+    return ColumnTransformer(branches)
+
+
+def imputation_error(X_train: pd.DataFrame, X_val: pd.DataFrame, columns: list, imputation_config: dict = None,
+                     strategies: list = None, n_hidden: int = 200, seed: int = 0) -> pd.DataFrame:
+    """
+    Not used by the pipeline: a check for the report. Mean absolute error of each numeric imputer's guesses for
+    values that are known but hidden on purpose.
+
+    `n_hidden` known values of each column in `columns` are hidden (set to NaN) in `X_val`; every imputer in
+    _NUMERIC_IMPUTERS is fitted on `X_train` (scaled first, as in the pipeline) and fills them back; the guesses are
+    compared with the truth in the original units. Both frames must hold ONLY the columns the imputer is allowed to see
+    (e.g. one branch of the ColumnTransformer), without columns built from the hidden ones (e.g. overdue_ratio).
+    Returns one row per column and one column per imputer (lower is better).
+    """
+    rng = np.random.default_rng(seed)
+    X_hidden, truth = X_val.copy(), {}
+    for column in columns:
+        hidden = rng.choice(X_hidden.index[X_hidden[column].notna()], n_hidden, replace=False)
+        truth[column] = X_hidden.loc[hidden, column].copy()
+        X_hidden.loc[hidden, column] = np.nan
+
+    errors = {}
+    for strategy in strategies or list(_NUMERIC_IMPUTERS):
+        steps = Pipeline([("scale", RobustScaler()),
+                          ("impute", _NUMERIC_IMPUTERS[strategy](imputation_config or {}, 42))]).fit(X_train)
+        filled = pd.DataFrame(steps["scale"].inverse_transform(steps.transform(X_hidden)),
+                              index=X_hidden.index, columns=X_hidden.columns)
+        errors[strategy] = {c: (filled.loc[v.index, c] - v).abs().mean() for c, v in truth.items()}
+    return pd.DataFrame(errors)
