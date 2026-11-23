@@ -218,8 +218,8 @@ preprocessing:
   encoder: "target"                                 # onehot | ordinal | count | target
   scaler: "robust"                                  # none | standard | minmax | robust
   numeric_features:
+    # raw
     - customer_tenure_days
-    - customer_age_years
     - prior_purchase_count
     - purchase_count_30d
     - purchase_count_90d
@@ -229,44 +229,51 @@ preprocessing:
     - days_since_previous_purchase
     - prior_mean_gap_days
     - prior_std_gap_days
-    - purchase_month
-    - purchase_dayofweek
-    - discount_rate
-    - margin_rate
-    - tax_rate
-    - overdue_ratio
-    - purchases_per_year
-    - spend_ratio_90_365
-    - count_ratio_90_365
-    - current_vs_prior_mean
-
-    ######## SEE THESE FEATURES BELOW
-
-  # EDA: of the payment variables only total_amount_due is kept. gross_total, net_total, total_tax and cost stay in
-  # the table only because discount_rate, margin_rate and tax_rate are built from them.
-  log_features:                                     # right-skewed money / count columns: capped, log1p, scaled
+    # engineered
+    #- purchase_month
+    #- purchase_dayofweek
+    #- discount_rate
+    #- margin_rate
+    #- tax_rate
+    #- overdue_ratio
+    #- purchases_per_year
+    #- spend_ratio_90_365
+    #- count_ratio_90_365
+    #- current_vs_prior_mean
+    #- customer_age_years        # engineered; removed (calendar-time proxy), uncomment to ablate
+  log_features:
+    # raw
     - total_amount_due
     - shipping_cost
     - line_discount
     - global_discount
     - detail_count
-    - spend_per_detail
-    - prior_mean_purchase_value
+    - prior_mean_purchase_value   # cleaned/recomputed from prior_total_spend / prior_purchase_count
     - prior_std_purchase_value
     - prior_min_purchase_value
     - prior_max_purchase_value
-  # Spend columns: log1p, gaps filled with KNN (EDA: the missing spend_365d look completely at random), capped, scaled
-  knn_features:
+    # engineered
+    #- spend_per_detail
+  knn_features:                   # all raw
     - spend_30d
     - spend_90d
     - spend_180d
     - spend_365d
     - prior_total_spend
-  categorical_features: [
-    "payment_type", "salesperson", "transport_method", "document_series", "postal_area"
-  ]
-  binary_features: ["is_first_purchase", "has_shipping", "has_discount"]
-  missing_indicator_sources: ["days_since_previous_purchase", "spend_365d", "payment_type"]   # get a <col>_was_missing flag
+  categorical_features:           # all raw (postal_area comes from clientes.csv)
+    - payment_type
+    - salesperson
+    - transport_method
+    - document_series
+    - postal_area
+  binary_features: []               # all engineered
+    #- is_first_purchase
+    #- has_shipping
+    #- has_discount
+  missing_indicator_sources:      # the resulting <col>_was_missing flags are engineered
+    - days_since_previous_purchase
+    - spend_365d
+    - payment_type
   random_state: 42                                  # target encoder's internal folds
   imputation:
     numeric_strategy: "median"                      # median | mean | knn | iterative | random_forest
@@ -303,7 +310,7 @@ model:
     # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
   regression:
     type: "hist_gradient_boosting"
-    log_target: true                                # fit on log1p(spend), predict in EUR (spend is right-skewed)
+    log_target: false         #### SEE THIS SHIT                         
     params: {max_iter: 300, learning_rate: 0.05, max_leaf_nodes: 31, random_state: 42}
     # Other models' params, to swap in:
     # ridge:                  {alpha: 1.0}
@@ -322,7 +329,7 @@ model:
 # Learned step between preprocessing and the model (both tasks): keeps the features that at least
 # min_votes of three models (random forest, gradient boosting, L1 linear model) choose.
 feature_selection:
-  enabled: true
+  enabled: false
   min_votes: 2                                      # 1 (keep almost all) .. 3 (keep only unanimous)
   random_state: 42
   search_space:                                     # tuned together with the model when tuning is on
