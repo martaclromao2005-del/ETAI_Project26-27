@@ -1,0 +1,184 @@
+"""
+Model construction for both tasks: the model alone (`build_model`), the feature-selection step (`VoteSelector`)
+and preprocessing + selection + model as one estimator (`build_pipeline`).
+"""
+import numpy as np
+from sklearn.base import BaseEstimator
+from sklearn.compose import TransformedTargetRegressor
+from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.ensemble import (
+    AdaBoostClassifier, AdaBoostRegressor, BaggingClassifier, BaggingRegressor, GradientBoostingClassifier,
+    GradientBoostingRegressor, HistGradientBoostingClassifier, HistGradientBoostingRegressor,
+    RandomForestClassifier, RandomForestRegressor,
+)
+from sklearn.feature_selection import SelectorMixin
+from sklearn.linear_model import Lasso, LogisticRegression, Ridge
+from sklearn.naive_bayes import GaussianNB
+from sklearn.pipeline import Pipeline
+from sklearn.random_projection import SparseRandomProjection
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+
+from src.preprocessing import build_preprocessor
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Model factories
+# --------------------------------------------------------------------------------------------------------------
+def adaboost(task: str = "classification", max_depth: int = 1, **params):
+    """
+    AdaBoost over decision trees of depth `max_depth` (1 = stumps); `params` go to AdaBoost. The trees' depth is
+    tuned as `model__estimator__max_depth` (`model__regressor__estimator__max_depth` for regression).
+    """
+    if task == "classification":
+        return AdaBoostClassifier(estimator=DecisionTreeClassifier(max_depth=max_depth), **params)
+    return AdaBoostRegressor(estimator=DecisionTreeRegressor(max_depth=max_depth), **params)
+
+
+def oblique_random_forest(task: str = "classification", n_estimators: int = 100, n_components: int = 10,
+                          density="auto", random_state=None, n_jobs=None, **tree_params):
+    """
+    A forest of oblique trees: each tree is fit on a bootstrap sample of `n_components` random sparse linear
+    combinations of the features (a new set per tree), so its splits are hyperplanes. `tree_params` go to every
+    tree (`max_features` defaults to "sqrt").
+    """
+    tree_params.setdefault("max_features", "sqrt")
+    tree_cls, bag_cls = ((DecisionTreeClassifier, BaggingClassifier) if task == "classification"
+                         else (DecisionTreeRegressor, BaggingRegressor))
+    oblique_tree = Pipeline([("project", SparseRandomProjection(n_components=n_components, density=density)),
+                             ("tree", tree_cls(**tree_params))])
+    return bag_cls(estimator=oblique_tree, n_estimators=n_estimators, random_state=random_state, n_jobs=n_jobs)
+
+
+# Third-party boosters are imported only when asked for, so the pipeline runs without them installed.
+def _xgboost(task, **params):
+    from xgboost import XGBClassifier, XGBRegressor
+    return (XGBClassifier if task == "classification" else XGBRegressor)(**params)
+
+
+def _lightgbm(task, **params):
+    from lightgbm import LGBMClassifier, LGBMRegressor
+    return (LGBMClassifier if task == "classification" else LGBMRegressor)(**params)
+
+
+def _catboost(task, **params):
+    from catboost import CatBoostClassifier, CatBoostRegressor
+    params.setdefault("verbose", 0)
+    return (CatBoostClassifier if task == "classification" else CatBoostRegressor)(**params)
+
+
+_MODELS = {
+    "classification": {
+        "dummy": DummyClassifier,
+        "logistic_regression": LogisticRegression,
+        "naive_bayes": GaussianNB,
+        "decision_tree": DecisionTreeClassifier,
+        "random_forest": RandomForestClassifier,
+        "oblique_random_forest": lambda **p: oblique_random_forest("classification", **p),
+        "adaboost": lambda **p: adaboost("classification", **p),
+        "gradient_boosting": GradientBoostingClassifier,
+        "hist_gradient_boosting": HistGradientBoostingClassifier,
+        "xgboost": lambda **p: _xgboost("classification", **p),
+        "lightgbm": lambda **p: _lightgbm("classification", **p),
+        "catboost": lambda **p: _catboost("classification", **p),
+    },
+    "regression": {
+        "dummy": DummyRegressor,
+        "ridge": Ridge,
+        "decision_tree": DecisionTreeRegressor,
+        "random_forest": RandomForestRegressor,
+        "oblique_random_forest": lambda **p: oblique_random_forest("regression", **p),
+        "adaboost": lambda **p: adaboost("regression", **p),
+        "gradient_boosting": GradientBoostingRegressor,
+        "hist_gradient_boosting": HistGradientBoostingRegressor,
+        "xgboost": lambda **p: _xgboost("regression", **p),
+        "lightgbm": lambda **p: _lightgbm("regression", **p),
+        "catboost": lambda **p: _catboost("regression", **p),
+    },
+}
+
+
+def _log1p_nonneg(y):
+    return np.log1p(np.clip(y, 0, None))
+
+
+def _expm1_nonneg(y):
+    """Inverse of log1p; predictions below 0 EUR are impossible, so they are clipped to 0."""
+    return np.clip(np.expm1(y), 0, None)
+
+
+def build_model(model_config: dict, task: str = "classification"):
+    """
+    Builds the model named by `model_config["type"]` with `model_config["params"]`. For regression with
+    `log_target: true` the model is wrapped in a TransformedTargetRegressor (fit on log1p(spend), predicts in
+    EUR). Its hyperparameters are then tuned as `model__regressor__<param>`.
+    """
+    options = _MODELS[task]
+    model_type = model_config["type"]
+    if model_type not in options:
+        raise ValueError(f"Unknown {task} model type: {model_type}. Options: {list(options)}")
+    model = options[model_type](**(model_config.get("params") or {}))
+
+    if task == "regression" and model_config.get("log_target", False):
+        model = TransformedTargetRegressor(regressor=model, func=_log1p_nonneg, inverse_func=_expm1_nonneg)
+    return model
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Feature selection
+# --------------------------------------------------------------------------------------------------------------
+class VoteSelector(SelectorMixin, BaseEstimator):
+    """
+    Keeps the features chosen by at least `min_votes` of three models, fitted on the training rows only: a random
+    forest and gradient boosting vote for features with above-average importance, an L1-penalised linear model
+    for features it doesn't shrink to zero. `task` picks classifiers or regressors; for regression the spend is
+    log-transformed and standardised first, so a few huge customers don't decide the votes.
+    """
+
+    def __init__(self, min_votes: int = 2, random_state=None, task: str = "classification"):
+        self.min_votes = min_votes
+        self.random_state = random_state
+        self.task = task
+
+    def fit(self, X, y):
+        if self.task == "classification":
+            forest = RandomForestClassifier(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1)
+            booster = GradientBoostingClassifier(random_state=self.random_state)
+            lasso = LogisticRegression(l1_ratio=1.0, C=0.01, solver="liblinear")
+        else:
+            y = np.log1p(np.clip(np.asarray(y, dtype=float), 0, None))
+            y = (y - y.mean()) / (y.std() + 1e-12)
+            forest = RandomForestRegressor(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1)
+            booster = GradientBoostingRegressor(random_state=self.random_state)
+            lasso = Lasso(alpha=0.01)
+        forest.fit(X, y), booster.fit(X, y), lasso.fit(X, y)
+
+        coef = np.ravel(lasso.coef_)
+        self.votes_ = ((forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
+                       + (booster.feature_importances_ > booster.feature_importances_.mean())
+                       + (np.abs(coef) > 1e-8))
+        self.support_ = self.votes_ >= self.min_votes
+        if not self.support_.any():                      # tiny training part: never leave the model with 0 features
+            self.support_ = self.votes_ == self.votes_.max()
+        self.n_features_in_ = len(self.support_)
+        if hasattr(X, "columns"):
+            self.feature_names_in_ = np.asarray(X.columns, dtype=object)
+        return self
+
+    def _get_support_mask(self):
+        return self.support_
+
+
+def build_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict = None,
+                   task: str = "classification", memory=None) -> Pipeline:
+    """
+    The estimator that is cross-validated, tuned and refit: preprocessing, feature selection (if
+    `selection_config["enabled"]`) and model as one Pipeline, so every learned step is re-fit on the training
+    part of each fold. Step names address hyperparameters from outside (`model__max_depth`,
+    `select__min_votes`). `memory` (a folder) caches the fitted preprocessing and selection steps.
+    """
+    steps = [("prep", build_preprocessor(preprocessing_config, task=task))]
+    if selection_config and selection_config.get("enabled", False):
+        steps.append(("select", VoteSelector(min_votes=selection_config.get("min_votes", 2),
+                                             random_state=selection_config.get("random_state"), task=task)))
+    steps.append(("model", build_model(model_config, task)))
+    return Pipeline(steps, memory=memory)

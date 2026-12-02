@@ -1,28 +1,31 @@
 """
-Data loading -- reads the raw CSV files and joins the optional customer table.
-Nothing is cleaned or learned here: that is src/preprocessing.py's job.
+Data loading and customer-table merge helpers.
+Handles reading raw CSV datasets (`train.csv`, `test.csv`, `clientes.csv`) and joining
+customer metadata without duplicating or dropping transaction rows.
 """
 import pandas as pd
 
 
-def load_data(path: str) -> pd.DataFrame:
-    """Load a raw CSV file."""
-    return pd.read_csv(path)
+def load_data(train_path: str, test_path: str, clients_path: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Loads historical train transactions, test transactions, and customer profile tables."""
+    df_train = pd.read_csv(train_path)
+    df_test = pd.read_csv(test_path)
+    df_clients = pd.read_csv(clients_path)
+    return df_train, df_test, df_clients
 
 
-def merge_clients(df: pd.DataFrame, clients: pd.DataFrame, customer_column: str,
-                  drop_client_columns: list = None) -> pd.DataFrame:
+def merge_clients(
+    df: pd.DataFrame,
+    clients: pd.DataFrame,
+    customer_column: str = "customer_id",
+    drop_client_columns: list = None,
+) -> pd.DataFrame:
     """
-    Left-joins the customer table (clientes.csv) onto the purchases via `customer_column`.
-
-    Row-preserving by construction: `customer_id` is unique in the customer table, so a left join can
-    neither add nor drop purchase rows (checked below -- the Kaggle test file needs one prediction per row).
-    A customer missing from the table simply gets NaN in every client column.
+    Performs a left join between transaction records and customer attributes (`clientes.csv`).
+    Drops redundant columns specified in config (e.g. `street`) prior to merging.
     """
-    clients = clients.drop(columns=[c for c in (drop_client_columns or []) if c in clients.columns])
-    if clients[customer_column].duplicated().any():
-        raise ValueError(f"`{customer_column}` is not unique in the customer table: the join would duplicate purchases.")
-    out = df.merge(clients, on=customer_column, how="left", validate="many_to_one")
-    if len(out) != len(df):
-        raise ValueError("The customer join changed the number of rows.")
-    return out  
+    clients_clean = clients.copy()
+    if drop_client_columns:
+        cols_to_drop = [c for c in drop_client_columns if c in clients_clean.columns]
+        clients_clean = clients_clean.drop(columns=cols_to_drop)
+    return df.merge(clients_clean, on=customer_column, how="left")

@@ -1,17 +1,283 @@
+"""
+Entry point: `python main.py`.
+
+load config -> load and clean data (drop empty and duplicate rows: training only) -> features/target
+-> lock the test set (the latest rows, with a 90-day buffer) -> for each task (classification, then regression
+on the customers who return):
+   cross-validate the pipeline (preprocessing, feature selection if enabled, model) on the development set,
+   on several metrics, with the no-model floor on the same purged time-series folds
+   -> [if tuning is enabled: nested CV of the tuning procedure, then tuning on all development rows]
+   -> out-of-fold reports -> refit on the development rows -> one assessment on the locked test set
+   -> scoreboard + full report -> final refit on all labelled rows
+-> save the fitted pipelines -> predict the Kaggle test file and write the submission files
+"""
+import json
+import os
+import shutil
+import tempfile
+from datetime import datetime
+
+import joblib
+import numpy as np
 import optuna
 import yaml
-from sklearn.model_selection import StratifiedKFold
+from sklearn.base import clone
+from sklearn.metrics import f1_score
 
 from src.data import load_data
-from src.preprocessing import clean_dataset, drop_duplicate_rows, split_features_target, split_dev_test
+from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
+                          holdout_report, oof_classification_report, oof_regression_report,
+                          best_f1_threshold, fold_thresholds, threshold_report)
 from src.model import build_pipeline
-from src.evaluate import cross_validate_pipeline, cv_report, oof_classification_report, fairness_report
-from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
-from src.results import save_run
+from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
+                               split_trainval_test)
+from src.results import save_run, save_scores, save_submission
+from src.tuning import nested_cross_validate, tune_pipeline, tuning_report
 
 
 def load_config(path: str = "config.yaml") -> dict:
-    with open(path, "r", encoding="utf-8") as f: #encoding="utf-8" makes that the pipeline is readble in Windows, MacOS and Linux
+    with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
+def get_search_space(config: dict, task: str) -> dict:
+    """
+    The tuning search space of this task's model, plus the feature-selection one if it is enabled. Spaces are
+    written `model__<param>` in config.yaml; with a log-transformed regression target the model sits inside a
+    TransformedTargetRegressor, so `model__<param>` becomes `model__regressor__<param>`.
+    """
+    model_cfg = config["model"][task]
+    spaces = (config["tuning"].get("search_spaces") or {}).get(task) or {}
+    if model_cfg["type"] not in spaces:
+        raise ValueError(f"tuning is enabled but config.yaml has no tuning.search_spaces.{task}.{model_cfg['type']}. "
+                         f"Add one, or set tuning.enabled: false.")
+    space = dict(spaces[model_cfg["type"]])
+    if task == "regression" and model_cfg.get("log_target", False):
+        space = {(k.replace("model__", "model__regressor__", 1) if k.startswith("model__") else k): v
+                 for k, v in space.items()}
+    selection_config = config.get("feature_selection") or {}
+    if selection_config.get("enabled", False):
+        space.update(selection_config.get("search_space") or {})
+    return space
+
+
+def choose_threshold(setting, y_true, proba, fold_ids=None) -> float:
+    """
+    The decision threshold for the classification model (Kaggle scores F1, so the cut matters as much as the model).
+      a number -> that fixed threshold (e.g. 0.5)
+      "auto"   -> the F1-maximising threshold on the out-of-fold probabilities. With `fold_ids`, the MEDIAN of the
+                  best threshold of each fold: the F1 curve is flat near its peak, so one pooled maximum is mostly
+                  noise, and the median of the folds moves less between runs.
+    """
+    if setting != "auto":
+        return float(setting)
+    if fold_ids is None:
+        return best_f1_threshold(y_true, proba)
+    return float(np.round(np.median(fold_thresholds(y_true, proba, fold_ids)), 2))
+
+
+def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run: str, cache_dir: str):
+    """
+    Cross-validation, tuning, reports, assessment on the locked test set and logging for one task.
+    dev = (X, y, dates) development rows; lock = (X, y) locked test rows; full = (X, y) every labelled row.
+    Returns (final fitted pipeline, decision threshold -- None for regression).
+    """
+    X_dev, y_dev, dates_dev = dev
+    X_lock, y_lock = lock
+    X_full, y_full = full
+    model_cfg, eval_cfg = config["model"][task], config["evaluation"][task]
+    model_type = model_cfg["type"]
+    metrics, selection_metric = eval_cfg["metrics"], eval_cfg["selection_metric"]
+    scorers = build_scorers(metrics)
+    cv_config = config["cv"]
+    cv = build_cv_splitter(cv_config)
+    n_jobs = cv_config.get("n_jobs", 1)
+    groups = dates_dev.to_numpy()
+    selection_config = config.get("feature_selection") or {}
+    selection_enabled = selection_config.get("enabled", False)
+    group_col = config["data"].get("group_column", "is_first_purchase")
+    results_cfg = config.get("output", {})
+
+    print("\n" + "=" * 70)
+    print(f"{task.upper()}   |   model: {model_type}   |   selection metric: {selection_metric}   |   "
+          f"{cv_config['n_splits']}-fold {cv_config.get('type', 'time_series')} CV   |   feature selection: "
+          f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
+    print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)")
+
+    prep_cfg = task_preprocessing(config["preprocessing"], task)                  # shared settings + this task's features
+    pipeline = build_pipeline(prep_cfg, model_cfg, selection_config, task=task, memory=cache_dir)
+    floor_pipeline = build_pipeline(prep_cfg, {"type": "dummy"}, task=task)
+    floor_scores, _, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv, {selection_metric: scorers[selection_metric]},
+                                                 selection_metric, groups=groups, task=task, n_jobs=n_jobs)
+    fold_scores, oof_preds, oof_mask = cross_validate_pipeline(pipeline, X_dev, y_dev, cv, scorers, selection_metric,
+                                                               groups=groups, task=task, n_jobs=n_jobs)
+    floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
+
+    print("\nDefault hyperparameters (config.yaml)")
+    print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
+          f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
+    report = (f"Hyperparameters from config.yaml: {model_cfg.get('params')}\n\n"
+              + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
+              + f"\n\nNo-model floor (dummy, same folds): {selection_metric} = {floor:.3f}")
+    final_scores = fold_scores
+
+    tuning_config = config.get("tuning", {})
+    tuning_enabled = tuning_config.get("enabled", False)
+    study = None
+    if tuning_enabled:
+        search_space = get_search_space(config, task)
+        n_trials, tuning_seed = tuning_config["n_trials"], tuning_config["random_state"]
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        inner_cv = build_cv_splitter({"type": cv_config.get("type", "time_series"), "n_splits": tuning_config["n_splits"],
+                                      "gap_days": tuning_config.get("gap_days", cv_config.get("gap_days", 90)),
+                                      "random_state": tuning_seed})
+
+        # Honest estimate on the same outer folds; its out-of-fold predictions feed the reports.
+        print(f"\nTuning ({n_trials} trials, nested CV) ... this takes a while", flush=True)
+        final_scores, oof_preds, oof_mask = nested_cross_validate(
+            pipeline, X_dev, y_dev, cv, inner_cv, scorers, selection_metric, search_space, n_trials, tuning_seed,
+            groups=groups, task=task, n_jobs=n_jobs)
+        print(f"  {selection_metric}: {final_scores['validation'].mean():.3f} ± "
+              f"{final_scores['validation'].std(ddof=1):.3f}   (honest estimate of the tuned model)")
+        report += "\n\n" + cv_report(final_scores, metrics, selection_metric,
+                                     "Nested cross-validation (the tuning procedure, estimated honestly)")
+
+        # The hyperparameters that are kept: the same procedure, once, on all development rows.
+        pipeline, study = tune_pipeline(pipeline, X_dev, y_dev, inner_cv, scorers[selection_metric], search_space,
+                                        n_trials, tuning_seed, groups=groups, task=task, n_jobs=n_jobs)
+        print("  Chosen hyperparameters:")
+        for name, value in study.best_params.items():
+            short = name.replace("model__", "").replace("regressor__", "")
+            print(f"    {short:<28s} {value:.4g}" if isinstance(value, float) else f"    {short:<28s} {value}")
+        report += "\n\n" + tuning_report(study, final_scores, selection_metric)
+
+    print(f"\nAll metrics ({'tuned model' if tuning_enabled else 'default hyperparameters'}, mean ± std)")
+    for name in metrics:
+        print(f"  {name:<28s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
+
+    # Out-of-fold reports (the earliest development rows are never validated, hence the mask)
+    seen = np.flatnonzero(oof_mask)
+    y_oof, p_oof, X_oof = y_dev.to_numpy()[seen], oof_preds[seen], X_dev.iloc[seen]
+    threshold = None
+    f1_scores = {}                                      # classification only: goes to the scoreboard
+    if task == "classification":
+        # Which outer fold validated each out-of-fold row (-1 = never validated), for the per-fold thresholds
+        fold_of_row = np.full(len(X_dev), -1)
+        for fold, (_, val_idx) in enumerate(cv.split(X_dev, y_dev, groups=groups), start=1):
+            fold_of_row[val_idx] = fold
+        fold_ids = fold_of_row[seen]
+        threshold = choose_threshold(eval_cfg.get("threshold", 0.5), y_oof, p_oof, fold_ids)
+        # F1 is the Kaggle metric: the out-of-fold F1 at the chosen threshold, and the all-ones floor to beat
+        f1_scores = {"f1": f1_score(y_oof, (p_oof >= threshold).astype(int)),
+                     "f1_floor": f1_score(y_oof, np.ones_like(y_oof)), "threshold": threshold}
+        threshold_text = threshold_report(y_oof, p_oof, threshold, fold_ids)
+        print("\n" + threshold_text)
+        report += "\n\n" + threshold_text
+        report += "\n\n" + oof_classification_report(y_oof, p_oof, threshold=threshold)
+        report += "\n" + fairness_report(y_oof, p_oof, X_oof, group_col=group_col, threshold=threshold, task=task)
+    else:
+        report += "\n\n" + oof_regression_report(y_oof, p_oof)
+        report += "\n\n" + fairness_report(y_oof, p_oof, X_oof, group_col=group_col, task=task)
+
+    # Refit on the development rows, then the one assessment on the locked test set
+    pipeline.fit(X_dev, y_dev)
+    refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
+    if selection_enabled:
+        try:
+            all_features = pipeline.named_steps["prep"].get_feature_names_out()
+            kept = pipeline.named_steps["select"].get_feature_names_out(all_features)
+            refit += f"\nFeatures kept: {len(kept)} of {len(all_features)}: {', '.join(kept)}"
+        except Exception as error:                      # names are a report extra: never lose a finished run for them
+            refit += f"\nFeatures kept: names unavailable ({error})"
+    report += "\n\n" + refit
+
+    if len(X_lock):
+        lock_report = holdout_report(task, pipeline, X_lock, y_lock, threshold=threshold or 0.5)
+        print("\n" + lock_report.split("\n\n")[0])
+        report += "\n\n" + lock_report
+
+    row = {"run": run, "task": task, "data": config["data"]["train_path"], "model": model_type, "tuned": tuning_enabled,
+           "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
+           "feature_selection": f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off",
+           "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
+           "metric": selection_metric, "mean": final_scores["validation"].mean(),
+           "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor, **f1_scores,
+           **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
+    runs = save_scores(results_cfg.get("scoreboard", "results/runs.csv"), row)
+    same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
+    # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
+    f1_columns = [c for c in ["f1", "f1_floor", "threshold"] if task == "classification" and c in same.columns]
+    board = (same.sort_values("mean", ascending=False)
+             [["run", "model", "tuned", "feature_selection", "mean", "std", "untuned", "floor"] + f1_columns]
+             .rename(columns={"mean": selection_metric})
+             .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    print(f"\nScoreboard (runs of this task on the same data and metric; best first)\n{board}")
+    report += f"\n\nScoreboard:\n{board}\n"
+
+    path = save_run(results_cfg.get("results_dir", "results"), f"{task}_{run}", config, report, task=task)
+    print(f"\n{refit}\nFull report: {path}")
+
+    # The model that predicts: same hyperparameters, refit on every labelled row (the locked rows included)
+    final = clone(pipeline).fit(X_full, y_full) if config["test_set"].get("refit_on_all", True) else pipeline
+    final.set_params(memory=None)
+    return final, threshold
+
+
+def main():
+    config = load_config()
+    run = datetime.now().strftime("%Y%m%d_%H%M%S")
+    data_cfg, split_cfg, out_cfg = config["data"], config["test_set"], config.get("output", {})
+    target_clf, target_reg, date_col = data_cfg["target_clf"], data_cfg["target_reg"], data_cfg["date_column"]
+
+    # 1. Load, clean, features. Rows are removed from the labelled training file only.
+    df_raw, df_test_raw, clients = load_data(data_cfg["train_path"], data_cfg["test_path"], data_cfg["clients_path"])
+    df_train = prepare_dataset(df_raw, clients, config, training=True)
+    X, y, extras = split_features_target(df_train, data_cfg)
+    for task in ("classification", "regression"):                                # each task has its own feature list
+        check_feature_columns(X, task_preprocessing(config["preprocessing"], task))
+
+    # 2. From here on, every decision uses the development set only; the latest rows stay locked.
+    X_dev, X_lock, y_dev, y_lock, extras_dev, _ = split_trainval_test(
+        X, y, extras, date_column=date_col, test_size=split_cfg["size"], buffer_days=split_cfg["buffer_days"])
+
+    # Regression learns only from customers who returned (and have a recorded spend)
+    reg_dev, reg_lock, reg_all = (regression_mask(t, data_cfg) for t in (y_dev, y_lock, y))
+
+    cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")       # deleted at the end of the run
+    try:
+        clf_pipe, threshold = run_task(
+            "classification",
+            dev=(X_dev, y_dev[target_clf], extras_dev[date_col]),
+            lock=(X_lock, y_lock[target_clf]),
+            full=(X, y[target_clf]),
+            config=config, run=run, cache_dir=cache_dir)
+        reg_pipe, _ = run_task(
+            "regression",
+            dev=(X_dev.loc[reg_dev], y_dev.loc[reg_dev, target_reg], extras_dev.loc[reg_dev, date_col]),
+            lock=(X_lock.loc[reg_lock], y_lock.loc[reg_lock, target_reg]),
+            full=(X.loc[reg_all], y.loc[reg_all, target_reg]),
+            config=config, run=run, cache_dir=cache_dir)
+    finally:
+        shutil.rmtree(cache_dir, ignore_errors=True)
+
+    # 3. Save the fitted pipelines: predicting never retrains
+    models_dir = out_cfg.get("models_dir", "models")
+    os.makedirs(models_dir, exist_ok=True)
+    joblib.dump(clf_pipe, os.path.join(models_dir, "classifier.joblib"))
+    joblib.dump(reg_pipe, os.path.join(models_dir, "regressor.joblib"))
+    with open(os.path.join(models_dir, "threshold.json"), "w") as f:
+        json.dump({"threshold": threshold}, f)
+
+    # 4. Predict the Kaggle test file (no row is ever dropped) and write the submission files
+    df_test = prepare_dataset(df_test_raw, clients, config, training=False)
+    X_kaggle, _, extras_kaggle = split_features_target(df_test, data_cfg)
+    preds = save_submission(
+        out_cfg.get("submission_path", "results/submission.csv"), extras_test=extras_kaggle,
+        clf_proba=clf_pipe.predict_proba(X_kaggle)[:, 1], reg_pred=reg_pipe.predict(X_kaggle),
+        data_config=data_cfg, threshold=threshold)
+    print(f"\nSaved Kaggle submission to {out_cfg.get('submission_path', 'results/submission.csv')} "
+          f"({len(preds)} rows, {int(preds[target_clf].sum())} predicted to return)")
+
+
+if __name__ == "__main__":
+    main()
