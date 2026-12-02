@@ -16,7 +16,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import StratifiedKFold, cross_validate
 
 from src.model import build_pipeline
-from src.preprocessing import _NUMERIC_IMPUTERS
+from src.preprocessing import _NUMERIC_IMPUTERS, task_preprocessing
 
 
 class PurgedTimeSeriesSplit:
@@ -133,7 +133,7 @@ def compare_numeric_imputers(config: dict, X, y, cv, scorers: dict, selection_me
     """
     rows = []
     for strategy in strategies or list(_NUMERIC_IMPUTERS):
-        preprocessing = copy.deepcopy(config["preprocessing"])
+        preprocessing = copy.deepcopy(task_preprocessing(config["preprocessing"], task))
         preprocessing["imputation"]["numeric_strategy"] = strategy
         pipeline = build_pipeline(preprocessing, config["model"][task], None, task)
         start = time.time()
@@ -181,6 +181,52 @@ def oof_classification_report(y_true, oof_proba, threshold: float = 0.5,
                       columns=["predicted 0", "predicted 1"])
     return (f"{title} (threshold {threshold}):\n\n"
             f"{cm.to_string()}\n\n{classification_report(y_true, y_pred, zero_division=0)}")
+
+
+THRESHOLD_GRID = np.round(np.arange(0.05, 0.96, 0.01), 2)      # candidate decision thresholds
+
+
+def best_f1_threshold(y_true, proba, grid=THRESHOLD_GRID) -> float:
+    """The threshold of `grid` with the highest F1. Example: probabilities of a weak model -> often 0.30-0.45."""
+    y_true, proba = np.asarray(y_true), np.asarray(proba)
+    scores = [f1_score(y_true, (proba >= t).astype(int), zero_division=0) for t in grid]
+    return float(grid[int(np.argmax(scores))])
+
+
+def fold_thresholds(y_true, proba, fold_ids) -> list:
+    """
+    The best F1 threshold of EACH validation fold separately (`fold_ids` says which fold validated each row).
+    If they are close, the threshold is stable; if they jump around, the F1 peak is mostly noise.
+    """
+    y_true, proba, fold_ids = np.asarray(y_true), np.asarray(proba), np.asarray(fold_ids)
+    return [best_f1_threshold(y_true[fold_ids == f], proba[fold_ids == f]) for f in np.unique(fold_ids)]
+
+
+def threshold_report(y_true, proba, threshold: float, fold_ids=None) -> str:
+    """
+    How good the chosen decision threshold is for F1 (the Kaggle metric), as text:
+      - the all-ones floor: F1 when EVERY customer is predicted to return. With ~56% positives this is ~0.72,
+        so a model is only useful if it beats it;
+      - F1 at 0.50 and at the chosen threshold;
+      - the share of customers predicted positive (close to 100% = the model is barely better than all-ones);
+      - the best threshold of each fold (are they close? then the choice is stable).
+    """
+    y_true, proba = np.asarray(y_true), np.asarray(proba)
+
+    def f1_at(t):
+        return f1_score(y_true, (proba >= t).astype(int), zero_division=0)
+
+    lines = ["Decision threshold (F1 is the Kaggle metric)",
+             f"  all-ones floor (everyone predicted to return): F1 = {f1_score(y_true, np.ones_like(y_true)):.3f}   "
+             f"positive rate = {y_true.mean():.1%}",
+             f"  threshold 0.50:  F1 = {f1_at(0.5):.3f}   predicted positive = {(proba >= 0.5).mean():.1%}",
+             f"  threshold {threshold:.2f}:  F1 = {f1_at(threshold):.3f}   "
+             f"predicted positive = {(proba >= threshold).mean():.1%}   <- used"]
+    if fold_ids is not None:
+        per_fold = fold_thresholds(y_true, proba, fold_ids)
+        lines.append(f"  best threshold per fold: {', '.join(f'{t:.2f}' for t in per_fold)}   "
+                     f"(median {np.median(per_fold):.2f}, pooled {best_f1_threshold(y_true, proba):.2f})")
+    return "\n".join(lines)
 
 
 def _regression_metrics(y_true, y_pred) -> dict:
@@ -240,6 +286,7 @@ def holdout_report(task: str, pipeline, X, y, threshold: float = 0.5, title: str
         head = (f"{title} ({len(y)} rows, threshold {threshold}): ROC AUC = {roc_auc_score(y, proba):.3f}  "
                 f"average precision = {average_precision_score(y, proba):.3f}  F1 = {f1_score(y, pred):.3f}  "
                 f"accuracy = {accuracy_score(y, pred):.3f}")
-        return head + "\n\n" + oof_classification_report(y, proba, threshold, title="Confusion matrix and report")
+        return (head + "\n\n" + threshold_report(y, proba, threshold)
+                + "\n\n" + oof_classification_report(y, proba, threshold, title="Confusion matrix and report"))
     pred = pipeline.predict(X)
     return oof_regression_report(y, pred, title=f"{title} ({len(y)} returning customers):")

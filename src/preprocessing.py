@@ -104,6 +104,7 @@ def canonicalize_categories(df: pd.DataFrame, columns_and_maps: dict) -> pd.Data
             out[col] = result.astype(object).where(result.notna(), np.nan)   # pd.NA -> np.nan for sklearn
     return out
 
+
 def extract_category_codes(df: pd.DataFrame, columns: list) -> pd.DataFrame:
     """
     Keeps only the category code of each label: "Maybe Tomorrow Payment 7" -> "7",
@@ -135,6 +136,50 @@ def recompute_missing(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
             can_fill = out[col].isna() & (out[den] > 0) & out[num].notna()
             out.loc[can_fill, col] = out.loc[can_fill, num] / out.loc[can_fill, den]
     return out
+
+def repair_history_gaps(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Fills missing recency / frequency values that can be calculated EXACTLY from the other history columns,
+    instead of leaving them for the median imputer.
+
+    For a customer with n prior purchases:
+        customer_tenure_days           = days from the first purchase to today
+        days_since_previous_purchase   = days from the last prior purchase to today
+    so (tenure - days_since) is the time from the first to the last prior purchase, which holds n - 1 gaps:
+        prior_mean_gap_days = (tenure - days_since) / (n - 1)
+    (checked on Train.csv: exact on every row where all four columns exist).
+
+    Example: tenure 400, n = 5, days_since 40, mean gap missing -> (400 - 40) / 4 = 90 days.
+
+    Runs after `flag_invalid_values`, so sentinels and negative values are already NaN and get repaired too.
+    First purchases (n = 0) are not touched: there is nothing to calculate, `fill_structural_gaps` handles them.
+    """
+    out = df.copy()
+    needed = ["prior_purchase_count", "customer_tenure_days", "prior_mean_gap_days", "days_since_previous_purchase"]
+    if not set(needed) <= set(out.columns):
+        return out
+
+    n, tenure = out["prior_purchase_count"], out["customer_tenure_days"]
+    gap, since = out["prior_mean_gap_days"], out["days_since_previous_purchase"]
+
+    # 1. Mean gap missing, days_since known -> mean gap from the formula (needs at least 2 purchases: 1+ gap)
+    need = gap.isna() & since.notna() & (n >= 2)
+    out.loc[need, "prior_mean_gap_days"] = ((tenure - since) / (n - 1))[need]
+
+    # 2. days_since missing, mean gap known -> the same formula solved for days_since
+    need = since.isna() & gap.notna() & (n >= 2)
+    out.loc[need, "days_since_previous_purchase"] = (tenure - gap * (n - 1))[need]
+
+    # 3. Only one prior purchase: it is both the first and the last one, so days_since = tenure
+    need = since.isna() & (n == 1)
+    out.loc[need, "days_since_previous_purchase"] = tenure[need]
+
+    # A repair must never create an impossible value: if an input was wrong and the result is negative,
+    # it goes back to NaN and is left for the imputer.
+    for col in ["prior_mean_gap_days", "days_since_previous_purchase"]:
+        out.loc[out[col] < 0, col] = np.nan
+    return out
+
 
 
 def fill_structural_gaps(df: pd.DataFrame, rules: dict, count_column: str = "prior_purchase_count") -> pd.DataFrame:
@@ -183,7 +228,7 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
     Applies the cleaning rules in `diagnostics_config`, in this order: 
     1. parse the date, convert the count columns to integers, label -> code for the categorical columns,
     2. impossible values -> NaN, broken logical rules -> NaN,
-    3. recompute what is derivable,
+    3. recompute what is derivable (means from totals, gaps / recency from tenure),
     4. fill structural gaps,
     5. drop redundant columns.
     """
@@ -196,8 +241,8 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
     apply_ordering_rules(out, diagnostics_config.get("ordering_rules", []))
     out = recompute_missing(out, diagnostics_config.get("recompute", {}))
+    out = repair_history_gaps(out)                                              # exact fills from tenure / gaps
     out = fill_structural_gaps(out, diagnostics_config.get("structural_zero_fill", {}))
-
     drop = [c for c in diagnostics_config.get("redundant_columns", []) if c in out.columns]
     return out.drop(columns=drop)
 
@@ -233,11 +278,16 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
     learned from the data (no mean, no quantile, no target) and everything is known at purchase time.
 
     Date parts            purchase_month, purchase_dayofweek (no year: test dates are later than any training date)
-    Customer              customer_age_years = purchase year - customer_since_year; is_first_purchase
-    Current basket        discount_rate, margin_rate, tax_rate, spend_per_detail, has_shipping, has_discount
-    Rhythm                overdue_ratio (days since last purchase / usual gap: > 1 = "late"), purchases_per_year
+    Customer              is_first_purchase (used only to split the performance report, not as a feature)
+    Current basket        discount_rate, margin_rate, spend_per_detail, has_shipping, has_discount
+    Rhythm                overdue_ratio (days since last purchase / usual gap: > 1 = "late"), purchases_per_year,
+                          spend_per_year
+    Recency / frequency   recency_score, purchase_rate: 0-1 scores, 0 = no history (see below)
     Momentum              spend_ratio_90_365, count_ratio_90_365 (recent share of the last year's activity)
     Basket vs. habit      current_vs_prior_mean (this invoice / the customer's usual one)
+
+    Not every column here is a model feature: config.yaml (preprocessing.features.<task>) picks them. The ones left
+    out are still built so the feature selection notebook can test them.
     """
     # Threshold below which a denominator counts as zero (see safe_ratio)
     eps = features_config.get("min_denominator", 1e-9)
@@ -254,9 +304,6 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
         out["purchase_dayofweek"] = date.dt.dayofweek   # Pandas attribute that returns 0 = Monday ... 6 = Sunday
 
     # --- Customer ---
-    # How many years the customer had been registered when they bought (customer_since_year comes from clientes.csv)
-    out["customer_age_years"] = date.dt.year - out["customer_since_year"]
-
     # 1 if there is no purchase history, else 0. A missing count compares as False, so it becomes 0.
     out["is_first_purchase"] = (out["prior_purchase_count"] == 0).astype(int)
 
@@ -269,7 +316,6 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
     # `safe_ratio` returns NaN instead of inf when the denominator is ~0 (the imputer fills it later). ---
     out["discount_rate"] = safe_ratio(discounts, out["gross_total"], eps)                      # share of the gross taken off
     out["margin_rate"] = safe_ratio(out["net_total"] - out["cost"], out["net_total"], eps)     # (net - cost) / net
-    out["tax_rate"] = safe_ratio(out["total_tax"], out["net_total"], eps)                      # tax as a share of net
     out["spend_per_detail"] = safe_ratio(out["total_amount_due"], out["detail_count"], eps)    # average value per line
 
 
@@ -278,6 +324,24 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
     out["overdue_ratio"] = safe_ratio(out["days_since_previous_purchase"], out["prior_mean_gap_days"], eps)
     # Purchases per year of being a customer (tenure is in days, so divide by 365 to get years)
     out["purchases_per_year"] = safe_ratio(out["prior_purchase_count"], out["customer_tenure_days"] / 365.0, eps)
+    # Past spend per year of being a customer. A first purchase has spent nothing before, so its rate is 0
+    # (its tenure is 0, so the division alone would give NaN and the imputer would invent a value).
+    out["spend_per_year"] = safe_ratio(out["prior_total_spend"], out["customer_tenure_days"] / 365.0, eps)
+    out.loc[out["prior_purchase_count"] == 0, "spend_per_year"] = 0.0
+
+    # --- Recency / frequency as scores from 0 to 1 (used instead of the raw day counts) ---
+    # "Days since" has no value for a customer without history: it would be "infinitely long ago". Turned around,
+    # infinitely long ago is simply 0, so no placeholder (median, 0 or 3650) is needed:
+    #   score = scale / (scale + days)      scale = 90 (the target window): 0 days -> 1, 90 days -> 0.5, never -> 0
+    # Examples: bought 30 days ago -> 0.75; 1 year ago -> 0.20; first purchase -> 0.
+    # The values stay between 0 and 1, so linear models and distance-based steps are not distorted by huge values.
+    scale = features_config.get("score_scale_days", 90)
+    out["recency_score"] = scale / (scale + out["days_since_previous_purchase"])
+    out.loc[out["prior_purchase_count"] == 0, "recency_score"] = 0.0            # never bought before
+    out["purchase_rate"] = scale / (scale + out["prior_mean_gap_days"])
+    out.loc[out["prior_purchase_count"] <= 1, "purchase_rate"] = 0.0            # no gap between purchases seen yet
+    # A customer WITH history whose value was lost (and could not be repaired) keeps NaN: that is a real
+    # missing value, and the Pipeline's imputer fills it.
 
     # --- Momentum: how much of the last year's activity happened in the last 90 days? ---
     out["spend_ratio_90_365"] = safe_ratio(out["spend_90d"], out["spend_365d"], eps)
@@ -413,6 +477,19 @@ def split_trainval_test(X, y, extras, date_column: str, test_size: float, buffer
     y_test = y.loc[test_idx] if y is not None else None
 
     return X_trainval, X_test, y_trainval, y_test, extras_trainval, extras_test
+
+
+def task_preprocessing(preprocessing_config: dict, task: str) -> dict:
+    """
+    The preprocessing settings for one task: the shared settings (encoder, scaler, imputation, outliers, flags)
+    plus that task's feature lists from `preprocessing.features.<task>` in config.yaml.
+    The two tasks need different columns (feature selection notebook): regression, with ~3,300 rows and a very
+    noisy target, does better with far fewer features than classification.
+    Without a `features` block the shared lists are used, so older configs still work.
+    """
+    out = {key: value for key, value in preprocessing_config.items() if key != "features"}
+    out.update((preprocessing_config.get("features") or {}).get(task, {}))
+    return out
 
 
 def check_feature_columns(X: pd.DataFrame, preprocessing_config: dict) -> None:

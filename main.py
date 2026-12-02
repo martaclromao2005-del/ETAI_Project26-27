@@ -26,9 +26,10 @@ from sklearn.metrics import f1_score
 
 from src.data import load_data
 from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
-                          holdout_report, oof_classification_report, oof_regression_report)
+                          holdout_report, oof_classification_report, oof_regression_report,
+                          best_f1_threshold, fold_thresholds, threshold_report)
 from src.model import build_pipeline
-from src.preprocessing import (check_feature_columns, prepare_dataset, regression_mask, split_features_target,
+from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
                                split_trainval_test)
 from src.results import save_run, save_scores, save_submission
 from src.tuning import nested_cross_validate, tune_pipeline, tuning_report
@@ -60,13 +61,19 @@ def get_search_space(config: dict, task: str) -> dict:
     return space
 
 
-def choose_threshold(setting, y_true, proba) -> float:
-    """A fixed threshold from config.yaml, or "auto": the one that maximises F1 on the out-of-fold probabilities."""
+def choose_threshold(setting, y_true, proba, fold_ids=None) -> float:
+    """
+    The decision threshold for the classification model (Kaggle scores F1, so the cut matters as much as the model).
+      a number -> that fixed threshold (e.g. 0.5)
+      "auto"   -> the F1-maximising threshold on the out-of-fold probabilities. With `fold_ids`, the MEDIAN of the
+                  best threshold of each fold: the F1 curve is flat near its peak, so one pooled maximum is mostly
+                  noise, and the median of the folds moves less between runs.
+    """
     if setting != "auto":
         return float(setting)
-    grid = np.arange(0.05, 0.96, 0.01)
-    scores = [f1_score(y_true, (proba >= t).astype(int), zero_division=0) for t in grid]
-    return float(round(grid[int(np.argmax(scores))], 2))
+    if fold_ids is None:
+        return best_f1_threshold(y_true, proba)
+    return float(np.round(np.median(fold_thresholds(y_true, proba, fold_ids)), 2))
 
 
 def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run: str, cache_dir: str):
@@ -97,8 +104,9 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
           f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)")
 
-    pipeline = build_pipeline(config["preprocessing"], model_cfg, selection_config, task=task, memory=cache_dir)
-    floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"}, task=task)
+    prep_cfg = task_preprocessing(config["preprocessing"], task)                  # shared settings + this task's features
+    pipeline = build_pipeline(prep_cfg, model_cfg, selection_config, task=task, memory=cache_dir)
+    floor_pipeline = build_pipeline(prep_cfg, {"type": "dummy"}, task=task)
     floor_scores, _, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv, {selection_metric: scorers[selection_metric]},
                                                  selection_metric, groups=groups, task=task, n_jobs=n_jobs)
     fold_scores, oof_preds, oof_mask = cross_validate_pipeline(pipeline, X_dev, y_dev, cv, scorers, selection_metric,
@@ -151,9 +159,20 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     seen = np.flatnonzero(oof_mask)
     y_oof, p_oof, X_oof = y_dev.to_numpy()[seen], oof_preds[seen], X_dev.iloc[seen]
     threshold = None
+    f1_scores = {}                                      # classification only: goes to the scoreboard
     if task == "classification":
-        threshold = choose_threshold(eval_cfg.get("threshold", 0.5), y_oof, p_oof)
-        print(f"\nDecision threshold: {threshold}")
+        # Which outer fold validated each out-of-fold row (-1 = never validated), for the per-fold thresholds
+        fold_of_row = np.full(len(X_dev), -1)
+        for fold, (_, val_idx) in enumerate(cv.split(X_dev, y_dev, groups=groups), start=1):
+            fold_of_row[val_idx] = fold
+        fold_ids = fold_of_row[seen]
+        threshold = choose_threshold(eval_cfg.get("threshold", 0.5), y_oof, p_oof, fold_ids)
+        # F1 is the Kaggle metric: the out-of-fold F1 at the chosen threshold, and the all-ones floor to beat
+        f1_scores = {"f1": f1_score(y_oof, (p_oof >= threshold).astype(int)),
+                     "f1_floor": f1_score(y_oof, np.ones_like(y_oof)), "threshold": threshold}
+        threshold_text = threshold_report(y_oof, p_oof, threshold, fold_ids)
+        print("\n" + threshold_text)
+        report += "\n\n" + threshold_text
         report += "\n\n" + oof_classification_report(y_oof, p_oof, threshold=threshold)
         report += "\n" + fairness_report(y_oof, p_oof, X_oof, group_col=group_col, threshold=threshold, task=task)
     else:
@@ -182,12 +201,14 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
            "feature_selection": f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off",
            "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
-           "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
+           "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor, **f1_scores,
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(results_cfg.get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
+    # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
+    f1_columns = [c for c in ["f1", "f1_floor", "threshold"] if task == "classification" and c in same.columns]
     board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "feature_selection", "mean", "std", "untuned", "floor"]]
+             [["run", "model", "tuned", "feature_selection", "mean", "std", "untuned", "floor"] + f1_columns]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs of this task on the same data and metric; best first)\n{board}")
@@ -212,7 +233,8 @@ def main():
     df_raw, df_test_raw, clients = load_data(data_cfg["train_path"], data_cfg["test_path"], data_cfg["clients_path"])
     df_train = prepare_dataset(df_raw, clients, config, training=True)
     X, y, extras = split_features_target(df_train, data_cfg)
-    check_feature_columns(X, config["preprocessing"])
+    for task in ("classification", "regression"):                                # each task has its own feature list
+        check_feature_columns(X, task_preprocessing(config["preprocessing"], task))
 
     # 2. From here on, every decision uses the development set only; the latest rows stay locked.
     X_dev, X_lock, y_dev, y_lock, extras_dev, _ = split_trainval_test(
