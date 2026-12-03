@@ -74,6 +74,7 @@ diagnostics:
   # "smaller <= larger" must hold; if it is violated, the `set_nan` column is the wrong one and becomes NaN
   ordering_rules:
     - {smaller: "spend_180d", larger: "spend_365d", set_nan: "spend_365d"}
+    - {smaller: "spend_365d", larger: "prior_total_spend", set_nan: "spend_365d"}    # last year cannot exceed the whole history
     - {smaller: "prior_min_purchase_value", larger: "prior_mean_purchase_value", set_nan: "prior_mean_purchase_value"}
     - {smaller: "prior_mean_purchase_value", larger: "prior_max_purchase_value", set_nan: "prior_mean_purchase_value"}
 
@@ -359,6 +360,13 @@ model:
 
     # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
     # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
+
+# Recency weights: recent purchases count more when the regression model is trained (spend grows over the years).
+# A row's weight halves every `half_life_years`, counted back from the newest training row of each fold.
+# Off: tested on the 5 development folds (3 Dec) and HGB got worse: RMSE 1,925 without weights, 1,941 / 1,943 / 1,967
+# with a half-life of 4 / 2 / 1 years. To switch it on, set enabled: true.
+recency_weights:
+  regression: {enabled: false, half_life_years: 4}
 
 # Learned step between preprocessing and the model (both tasks): keeps the features that at least
 # min_votes of three models (random forest, gradient boosting, L1 linear model) choose.

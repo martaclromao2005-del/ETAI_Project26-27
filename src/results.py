@@ -29,6 +29,8 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
     selection = config.get("feature_selection") or {}
     selection_line = (f"VoteSelector, min_votes={selection.get('min_votes', 2)} (inside the pipeline)"
                       if selection.get("enabled") else "off")
+    recency = (config.get("recency_weights") or {}).get(task) or {}
+    recency_line = f"half-life {recency['half_life_years']} years" if recency.get("enabled") else "off"
     prep = config["preprocessing"]
     header = (
         f"Run: {run}  (task: {task})\n"
@@ -40,6 +42,7 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
         f"CV: {cv['n_splits']} {cv.get('type', 'time_series')} folds  gap_days={cv.get('gap_days')}\n"
         f"Metrics: {evaluation['metrics']}  selection metric: {evaluation['selection_metric']}\n"
         f"Feature selection: {selection_line}\n"
+        f"Recency weights: {recency_line}\n"
         f"Tuning: {tuning_line}\n"
         f"Locked test set: latest {config['test_set']['size']:.0%} of the rows, "
         f"buffer={config['test_set']['buffer_days']} days (assessed once at the end; never used to fit, tune or choose)\n"

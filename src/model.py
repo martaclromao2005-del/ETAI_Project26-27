@@ -3,6 +3,7 @@ Model construction for both tasks: the model alone (`build_model`), the feature-
 and preprocessing + selection + model as one estimator (`build_pipeline`).
 """
 import numpy as np
+import pandas as pd
 from sklearn.base import BaseEstimator
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.dummy import DummyClassifier, DummyRegressor
@@ -168,17 +169,55 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         return self.support_
 
 
+# --------------------------------------------------------------------------------------------------------------
+# Recency weights (optional) and the full pipeline
+# --------------------------------------------------------------------------------------------------------------
+def recency_weights(dates, half_life_years: float) -> np.ndarray:
+    """
+    One training weight per row: 1 for the newest purchase, 0.5 for one `half_life_years` older, 0.25 for two
+    half-lives, and so on. They are rescaled to a mean of 1, so regularisation acts as strongly as without weights.
+    """
+    dates = pd.Series(pd.to_datetime(np.asarray(dates)))
+    age_years = (dates.max() - dates).dt.days / 365.25
+    weights = 0.5 ** (age_years / half_life_years)
+    return (weights / weights.mean()).to_numpy()
+
+
+class RecencyWeightedPipeline(Pipeline):
+    """
+    A Pipeline whose model is trained with recency weights. `fit` needs the purchase date of every training row and
+    computes the weights from those rows only, so each CV fold counts age from its own newest training row.
+    Predicting is the same as in a normal Pipeline.
+    """
+    def __init__(self, steps, *, half_life_years=4, memory=None, verbose=False):
+        super().__init__(steps, memory=memory, verbose=verbose)
+        self.half_life_years = half_life_years
+
+    def fit(self, X, y=None, purchase_dates=None):
+        if purchase_dates is None:
+            raise ValueError("Recency weights are on: fit needs purchase_dates (see date_fit_params).")
+        return super().fit(X, y, model__sample_weight=recency_weights(purchase_dates, self.half_life_years))
+
+
+def date_fit_params(pipeline, dates) -> dict:
+    """Extra arguments for `pipeline.fit`: the purchase dates if it uses recency weights, nothing otherwise."""
+    return {"purchase_dates": np.asarray(dates)} if isinstance(pipeline, RecencyWeightedPipeline) else {}
+
+
 def build_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict = None,
-                   task: str = "classification", memory=None) -> Pipeline:
+                   task: str = "classification", memory=None, recency_config: dict = None) -> Pipeline:
     """
     The estimator that is cross-validated, tuned and refit: preprocessing, feature selection (if
     `selection_config["enabled"]`) and model as one Pipeline, so every learned step is re-fit on the training
     part of each fold. Step names address hyperparameters from outside (`model__max_depth`,
     `select__min_votes`). `memory` (a folder) caches the fitted preprocessing and selection steps.
+    With `recency_config["enabled"]` the model is trained with recency weights (RecencyWeightedPipeline).
     """
     steps = [("prep", build_preprocessor(preprocessing_config, task=task))]
     if selection_config and selection_config.get("enabled", False):
         steps.append(("select", VoteSelector(min_votes=selection_config.get("min_votes", 2),
                                              random_state=selection_config.get("random_state"), task=task)))
     steps.append(("model", build_model(model_config, task)))
+    if recency_config and recency_config.get("enabled", False):
+        return RecencyWeightedPipeline(steps, half_life_years=recency_config["half_life_years"], memory=memory)
     return Pipeline(steps, memory=memory)
