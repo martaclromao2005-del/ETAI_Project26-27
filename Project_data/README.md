@@ -101,7 +101,7 @@ All 0 if first time client
 ### Other
 
 | column | type | description |
-|--------|------|-------------|----------------|
+|--------|------|-------------|
 | `random_noise` | numeric | additional numerical field | 
 
 ### `clientes.csv` -- customer-level
