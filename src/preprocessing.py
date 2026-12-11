@@ -148,7 +148,7 @@ def repair_history_gaps(df: pd.DataFrame) -> pd.DataFrame:
         days_since_previous_purchase   = days from the last prior purchase to today
     so (tenure - days_since) is the time from the first to the last prior purchase, which holds n - 1 gaps:
         prior_mean_gap_days = (tenure - days_since) / (n - 1)
-    (checked on Train.csv: exact on every row where all four columns exist).
+    (checked on train.csv: exact on every row where all four columns exist).
 
     Example: tenure 400, n = 5, days_since 40, mean gap missing -> (400 - 40) / 4 = 90 days.
 

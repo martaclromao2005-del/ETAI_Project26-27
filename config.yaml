@@ -3,12 +3,9 @@
 # hyperparameters, tuning. Both tasks (classification and regression) are configured side by side.
 
 data:
-###############################333 VER ESTE PATH DA DATA $$##########################################################33
-  train_path: "Project_data/Train.csv"
+  train_path: "Project_data/train.csv"
   test_path: "Project_data/test.csv"
   clients_path: "Project_data/clientes.csv"
-
- ############################################################33
 
   id_column: "ID"
   customer_column: "customer_id"
