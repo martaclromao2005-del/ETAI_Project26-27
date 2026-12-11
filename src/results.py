@@ -24,8 +24,11 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
 
     cv, model, evaluation = config["cv"], config["model"][task], config["evaluation"][task]
     tuning = config.get("tuning", {})
+    tuning_enabled = tuning.get("enabled", False)
+    if isinstance(tuning_enabled, dict):                 # per task: {classification: true, regression: false}
+        tuning_enabled = tuning_enabled.get(task, False)
     tuning_line = (f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} inner folds, nested CV  "
-                   f"random_state={tuning['random_state']}" if tuning.get("enabled") else "off")
+                   f"random_state={tuning['random_state']}" if tuning_enabled else "off")
     selection = config.get("feature_selection") or {}
     selection_line = (f"VoteSelector, min_votes={selection.get('min_votes', 2)} (inside the pipeline)"
                       if selection.get("enabled") else "off")

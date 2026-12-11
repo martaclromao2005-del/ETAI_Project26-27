@@ -127,6 +127,8 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
 
     tuning_config = config.get("tuning", {})
     tuning_enabled = tuning_config.get("enabled", False)
+    if isinstance(tuning_enabled, dict):                 # per task: {classification: true, regression: false}
+        tuning_enabled = tuning_enabled.get(task, False)
     study = None
     if tuning_enabled:
         search_space = get_search_space(config, task)
@@ -207,12 +209,16 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
            "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor, **f1_scores,
+           # regression: the other two graded metrics (CV mean; MAE in EUR, positive)
+           **({"mae": -final_scores["neg_mean_absolute_error"].mean()} if "neg_mean_absolute_error" in final_scores else {}),
+           **({"r2": final_scores["r2"].mean()} if "r2" in final_scores else {}),
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(results_cfg.get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
     same = same.assign(recency_weights=same["recency_weights"].fillna("off"))      # runs from before this option
     # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
     f1_columns = [c for c in ["f1", "f1_floor", "threshold"] if task == "classification" and c in same.columns]
+    f1_columns += [c for c in ["mae", "r2"] if task == "regression" and c in same.columns]   # empty for old runs
     board = (same.sort_values("mean", ascending=False)
              [["run", "model", "tuned", "feature_selection", "recency_weights", "mean", "std", "untuned", "floor"] + f1_columns]
              .rename(columns={"mean": selection_metric})
