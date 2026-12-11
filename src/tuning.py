@@ -12,6 +12,7 @@ from sklearn.base import clone
 from sklearn.model_selection import cross_val_score
 
 from src.evaluate import _predict
+from src.model import date_fit_params
 
 
 def tune_pipeline(pipeline, X, y, cv, scorer, search_space: dict, n_trials: int, random_state: int,
@@ -39,7 +40,8 @@ def tune_pipeline(pipeline, X, y, cv, scorer, search_space: dict, n_trials: int,
                 raise ValueError(f"Unknown search-space type for {name}: {spec['type']}. "
                                  "Options: int, float, categorical")
         candidate = clone(pipeline).set_params(**params)
-        scores = cross_val_score(candidate, X, y, cv=cv, scoring=scorer, groups=groups, n_jobs=n_jobs)
+        scores = cross_val_score(candidate, X, y, cv=cv, scoring=scorer, groups=groups, n_jobs=n_jobs,
+                                 params=date_fit_params(candidate, groups))
         trial.set_user_attr("std", float(scores.std(ddof=1)))
         return scores.mean()
 
@@ -69,7 +71,7 @@ def nested_cross_validate(pipeline, X, y, outer_cv, inner_cv, scorers: dict, sel
         best_pipeline, study = tune_pipeline(pipeline, X_train, y_train, inner_cv, scorers[selection_metric],
                                              search_space, n_trials, random_state, groups=groups[train_idx],
                                              task=task, n_jobs=n_jobs)
-        best_pipeline.fit(X_train, y_train)
+        best_pipeline.fit(X_train, y_train, **date_fit_params(best_pipeline, groups[train_idx]))
 
         train_score = scorers[selection_metric](best_pipeline, X_train, y_train)
         val_scores = {name: scorer(best_pipeline, X_val, y_val) for name, scorer in scorers.items()}

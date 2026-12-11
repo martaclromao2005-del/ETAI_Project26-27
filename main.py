@@ -28,7 +28,7 @@ from src.data import load_data
 from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
                           holdout_report, oof_classification_report, oof_regression_report,
                           best_f1_threshold, fold_thresholds, threshold_report)
-from src.model import build_pipeline
+from src.model import build_pipeline, date_fit_params
 from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
                                split_trainval_test)
 from src.results import save_run, save_scores, save_submission
@@ -79,12 +79,12 @@ def choose_threshold(setting, y_true, proba, fold_ids=None) -> float:
 def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run: str, cache_dir: str):
     """
     Cross-validation, tuning, reports, assessment on the locked test set and logging for one task.
-    dev = (X, y, dates) development rows; lock = (X, y) locked test rows; full = (X, y) every labelled row.
+    dev = (X, y, dates) development rows; lock = (X, y) locked test rows; full = (X, y, dates) every labelled row.
     Returns (final fitted pipeline, decision threshold -- None for regression).
     """
     X_dev, y_dev, dates_dev = dev
     X_lock, y_lock = lock
-    X_full, y_full = full
+    X_full, y_full, dates_full = full
     model_cfg, eval_cfg = config["model"][task], config["evaluation"][task]
     model_type = model_cfg["type"]
     metrics, selection_metric = eval_cfg["metrics"], eval_cfg["selection_metric"]
@@ -105,7 +105,11 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)")
 
     prep_cfg = task_preprocessing(config["preprocessing"], task)                  # shared settings + this task's features
-    pipeline = build_pipeline(prep_cfg, model_cfg, selection_config, task=task, memory=cache_dir)
+    recency_cfg = (config.get("recency_weights") or {}).get(task) or {}
+    recency = f"half-life {recency_cfg['half_life_years']}y" if recency_cfg.get("enabled", False) else "off"
+    print(f"Recency weights: {recency}")
+    pipeline = build_pipeline(prep_cfg, model_cfg, selection_config, task=task, memory=cache_dir,
+                              recency_config=recency_cfg)
     floor_pipeline = build_pipeline(prep_cfg, {"type": "dummy"}, task=task)
     floor_scores, _, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv, {selection_metric: scorers[selection_metric]},
                                                  selection_metric, groups=groups, task=task, n_jobs=n_jobs)
@@ -123,6 +127,8 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
 
     tuning_config = config.get("tuning", {})
     tuning_enabled = tuning_config.get("enabled", False)
+    if isinstance(tuning_enabled, dict):                 # per task: {classification: true, regression: false}
+        tuning_enabled = tuning_enabled.get(task, False)
     study = None
     if tuning_enabled:
         search_space = get_search_space(config, task)
@@ -180,7 +186,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
         report += "\n\n" + fairness_report(y_oof, p_oof, X_oof, group_col=group_col, task=task)
 
     # Refit on the development rows, then the one assessment on the locked test set
-    pipeline.fit(X_dev, y_dev)
+    pipeline.fit(X_dev, y_dev, **date_fit_params(pipeline, dates_dev))
     refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
     if selection_enabled:
         try:
@@ -199,16 +205,22 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     row = {"run": run, "task": task, "data": config["data"]["train_path"], "model": model_type, "tuned": tuning_enabled,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
            "feature_selection": f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off",
+           "recency_weights": recency,
            "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor, **f1_scores,
+           # regression: the other two graded metrics (CV mean; MAE in EUR, positive)
+           **({"mae": -final_scores["neg_mean_absolute_error"].mean()} if "neg_mean_absolute_error" in final_scores else {}),
+           **({"r2": final_scores["r2"].mean()} if "r2" in final_scores else {}),
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(results_cfg.get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
+    same = same.assign(recency_weights=same["recency_weights"].fillna("off"))      # runs from before this option
     # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
     f1_columns = [c for c in ["f1", "f1_floor", "threshold"] if task == "classification" and c in same.columns]
+    f1_columns += [c for c in ["mae", "r2"] if task == "regression" and c in same.columns]   # empty for old runs
     board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "feature_selection", "mean", "std", "untuned", "floor"] + f1_columns]
+             [["run", "model", "tuned", "feature_selection", "recency_weights", "mean", "std", "untuned", "floor"] + f1_columns]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs of this task on the same data and metric; best first)\n{board}")
@@ -218,7 +230,9 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     print(f"\n{refit}\nFull report: {path}")
 
     # The model that predicts: same hyperparameters, refit on every labelled row (the locked rows included)
-    final = clone(pipeline).fit(X_full, y_full) if config["test_set"].get("refit_on_all", True) else pipeline
+    final = pipeline
+    if config["test_set"].get("refit_on_all", True):
+        final = clone(pipeline).fit(X_full, y_full, **date_fit_params(pipeline, dates_full))
     final.set_params(memory=None)
     return final, threshold
 
@@ -249,13 +263,13 @@ def main():
             "classification",
             dev=(X_dev, y_dev[target_clf], extras_dev[date_col]),
             lock=(X_lock, y_lock[target_clf]),
-            full=(X, y[target_clf]),
+            full=(X, y[target_clf], extras[date_col]),
             config=config, run=run, cache_dir=cache_dir)
         reg_pipe, _ = run_task(
             "regression",
             dev=(X_dev.loc[reg_dev], y_dev.loc[reg_dev, target_reg], extras_dev.loc[reg_dev, date_col]),
             lock=(X_lock.loc[reg_lock], y_lock.loc[reg_lock, target_reg]),
-            full=(X.loc[reg_all], y.loc[reg_all, target_reg]),
+            full=(X.loc[reg_all], y.loc[reg_all, target_reg], extras.loc[reg_all, date_col]),
             config=config, run=run, cache_dir=cache_dir)
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)

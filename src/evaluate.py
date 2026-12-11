@@ -15,7 +15,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import StratifiedKFold, cross_validate
 
-from src.model import build_pipeline
+from src.model import build_pipeline, date_fit_params
 from src.preprocessing import _NUMERIC_IMPUTERS, task_preprocessing
 
 
@@ -104,7 +104,8 @@ def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric:
       - oof_mask: True where `oof_preds` exists. Reports must use `[oof_mask]`.
     """
     scores = cross_validate(pipeline, X, y, cv=cv, groups=groups, scoring=scorers, return_train_score=True,
-                            return_estimator=True, return_indices=True, n_jobs=n_jobs)
+                            return_estimator=True, return_indices=True, n_jobs=n_jobs,
+                            params=date_fit_params(pipeline, groups))
     n_folds = len(scores["estimator"])
     fold_scores = pd.DataFrame({"fold": range(1, n_folds + 1)})
     fold_scores["train"] = scores[f"train_{selection_metric}"]

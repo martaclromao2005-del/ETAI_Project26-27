@@ -74,6 +74,7 @@ diagnostics:
   # "smaller <= larger" must hold; if it is violated, the `set_nan` column is the wrong one and becomes NaN
   ordering_rules:
     - {smaller: "spend_180d", larger: "spend_365d", set_nan: "spend_365d"}
+    - {smaller: "spend_365d", larger: "prior_total_spend", set_nan: "spend_365d"}    # last year cannot exceed the whole history
     - {smaller: "prior_min_purchase_value", larger: "prior_mean_purchase_value", set_nan: "prior_mean_purchase_value"}
     - {smaller: "prior_mean_purchase_value", larger: "prior_max_purchase_value", set_nan: "prior_mean_purchase_value"}
 
@@ -324,9 +325,9 @@ preprocessing:
 # gradient_boosting | hist_gradient_boosting | xgboost | lightgbm | catboost
 model:
   classification:
-    type: "oblique_random_forest"
+    type: "hist_gradient_boosting"
     # Defaults = the values the last tuning run chose (28 Nov), so a run with tuning off is not an overfitting model
-    params:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
+    params: {max_iter: 127, learning_rate: 0.024, max_leaf_nodes: 4, min_samples_leaf: 33, random_state: 42}
     # Other models' params, to swap in (class_weight "balanced" weights each class by 1 / its frequency):
     # logistic_regression:    {max_iter: 2000, class_weight: balanced}
     # naive_bayes:            {}
@@ -335,9 +336,10 @@ model:
     # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
     # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
     # gradient_boosting:      {random_state: 42}
+    # hist_gradient_boosting: {max_iter: 127, learning_rate: 0.024, max_leaf_nodes: 4, min_samples_leaf: 33, random_state: 42}
     # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
 
-     ###################### SEE THESE MODELS 
+     ###################### SEE THESE MODELS
      
     # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
     # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
@@ -353,12 +355,20 @@ model:
     # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
     # adaboost:               {max_depth: 3, n_estimators: 200, learning_rate: 0.5, random_state: 42}
     # gradient_boosting:      {random_state: 42}
+    # hist_gradient_boosting: {max_iter: 86, learning_rate: 0.085, max_leaf_nodes: 4, min_samples_leaf: 59, l2_regularization: 0.01, random_state: 42}
     # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
- 
- ###################### SEE THESE MODELS 
+
+ ###################### SEE THESE MODELS
 
     # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
     # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
+
+# Recency weights: recent purchases count more when the regression model is trained (spend grows over the years).
+# A row's weight halves every `half_life_years`, counted back from the newest training row of each fold.
+# Off: tested on the 5 development folds (3 Dec) and HGB got worse: RMSE 1,925 without weights, 1,941 / 1,943 / 1,967
+# with a half-life of 4 / 2 / 1 years. To switch it on, set enabled: true.
+recency_weights:
+  regression: {enabled: false, half_life_years: 4}
 
 # Learned step between preprocessing and the model (both tasks): keeps the features that at least
 # min_votes of three models (random forest, gradient boosting, L1 linear model) choose.
@@ -370,7 +380,9 @@ feature_selection:
     select__min_votes: {type: int, low: 1, high: 3}
 
 tuning:
-  enabled: true
+  enabled:                                          # per task (or one true/false for both)
+    classification: true 
+    regression: false                                # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
   n_trials: 50                                      # 30 -> 50: the narrower ranges below are covered much better
   n_splits: 3                                       # purged time-series folds that score each candidate
   gap_days: 90

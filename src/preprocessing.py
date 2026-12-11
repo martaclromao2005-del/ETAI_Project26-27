@@ -67,14 +67,15 @@ def flag_invalid_values(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
         df.loc[violations, column] = np.nan
     return pd.DataFrame(report_rows)
 
-def apply_ordering_rules(df: pd.DataFrame, rules: list) -> pd.DataFrame:
+def apply_ordering_rules(df: pd.DataFrame, rules: list, tolerance: float = 0.01) -> pd.DataFrame:
     """
     Logical rules "smaller <= larger" (e.g. spend over 180 days cannot exceed spend over 365 days). When one is
     broken, the column named in `set_nan` is the wrong one and becomes NaN. Returns a report.
 
     Example rule (from config.yaml):
         {smaller: "spend_180d", larger: "spend_365d", set_nan: "spend_365d"}
-    Equal values are fine: only "smaller > larger" counts as a violation.
+    Equal values are fine: only "smaller > larger" by more than `tolerance` (1 cent) counts as a violation. Without it,
+    two equal amounts that differ only by decimal rounding (0.00000000000001) would be flagged as errors.
     """
     report_rows = []
     for rule in rules:
@@ -83,7 +84,7 @@ def apply_ordering_rules(df: pd.DataFrame, rules: list) -> pd.DataFrame:
         if small not in df.columns or large not in df.columns:
             continue
 
-        violations = df[small].notna() & df[large].notna() & (df[small] > df[large])
+        violations = df[small].notna() & df[large].notna() & (df[small] > df[large] + tolerance)
 
         # Record how many rows broke this rule, for the report
         report_rows.append({"rule": f"{small} <= {large}", "set_nan": wrong, "violations": int(violations.sum())})
