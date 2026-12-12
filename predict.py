@@ -37,6 +37,20 @@ def required_columns(config: dict) -> list:
     return [c for c in header if c not in OPTIONAL_COLUMNS]
 
 
+def numeric_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    A purchase read from JSON keeps `null` (e.g. no previous purchase for a new customer) as an object column, so
+    pandas does not see the numbers. Every column whose values are all numbers or empty becomes numeric, as when
+    the same row is read from a CSV. Text columns (date, categories) are left as they are.
+    """
+    out = df.copy()
+    for col in out.columns:
+        as_number = pd.to_numeric(out[col], errors="coerce")
+        if as_number.notna().sum() == out[col].notna().sum():
+            out[col] = as_number
+    return out
+
+
 def score(df_raw: pd.DataFrame, clients: pd.DataFrame, clf, reg, config: dict):
     """Cleans like training (no row is ever dropped) and returns extras, P(repeat) and spend if the customer returns."""
     missing = [c for c in required_columns(config) if c not in df_raw.columns]
@@ -77,7 +91,7 @@ def main():
             sys.exit("Row count mismatch: a row was lost.")
     else:
         with open(args.json_file, encoding="utf-8") as f:
-            df_raw = pd.DataFrame([json.load(f)])
+            df_raw = numeric_columns(pd.DataFrame([json.load(f)]))
         extras, proba, spend = score(df_raw, clients, clf, reg, config)
         p, s = float(proba[0]), max(float(spend[0]), 0.0)
         will_return = p >= threshold

@@ -140,7 +140,8 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         self.random_state = random_state
         self.task = task
 
-    def fit(self, X, y):
+    def fit(self, X, y, sample_weight=None):
+        """`sample_weight` (the recency weights, when they are on) is passed to all three voting models."""
         if self.task == "classification":
             forest = RandomForestClassifier(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1)
             booster = GradientBoostingClassifier(random_state=self.random_state)
@@ -151,7 +152,8 @@ class VoteSelector(SelectorMixin, BaseEstimator):
             forest = RandomForestRegressor(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1)
             booster = GradientBoostingRegressor(random_state=self.random_state)
             lasso = Lasso(alpha=0.01)
-        forest.fit(X, y), booster.fit(X, y), lasso.fit(X, y)
+        for voter in (forest, booster, lasso):
+            voter.fit(X, y, sample_weight=sample_weight)
 
         coef = np.ravel(lasso.coef_)
         self.votes_ = ((forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
@@ -185,9 +187,9 @@ def recency_weights(dates, half_life_years: float) -> np.ndarray:
 
 class RecencyWeightedPipeline(Pipeline):
     """
-    A Pipeline whose model is trained with recency weights. `fit` needs the purchase date of every training row and
-    computes the weights from those rows only, so each CV fold counts age from its own newest training row.
-    Predicting is the same as in a normal Pipeline.
+    A Pipeline whose model, and feature-selection step if there is one, is trained with recency weights. `fit`
+    needs the purchase date of every training row and computes the weights from those rows only, so each CV fold
+    counts age from its own newest training row. Predicting is the same as in a normal Pipeline.
     """
     def __init__(self, steps, *, half_life_years=4, memory=None, verbose=False):
         super().__init__(steps, memory=memory, verbose=verbose)
@@ -196,12 +198,23 @@ class RecencyWeightedPipeline(Pipeline):
     def fit(self, X, y=None, purchase_dates=None):
         if purchase_dates is None:
             raise ValueError("Recency weights are on: fit needs purchase_dates (see date_fit_params).")
-        return super().fit(X, y, model__sample_weight=recency_weights(purchase_dates, self.half_life_years))
+        weights = recency_weights(purchase_dates, self.half_life_years)
+        params = {"model__sample_weight": weights}
+        if "select" in self.named_steps:
+            params["select__sample_weight"] = weights
+        return super().fit(X, y, **params)
 
 
 def date_fit_params(pipeline, dates) -> dict:
     """Extra arguments for `pipeline.fit`: the purchase dates if it uses recency weights, nothing otherwise."""
     return {"purchase_dates": np.asarray(dates)} if isinstance(pipeline, RecencyWeightedPipeline) else {}
+
+
+def enabled_for(setting, task: str) -> bool:
+    """A config switch written once for both tasks (true / false) or per task ({classification: .., regression: ..})."""
+    if isinstance(setting, dict):
+        return bool(setting.get(task, False))
+    return bool(setting)
 
 
 def build_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict = None,
@@ -214,10 +227,12 @@ def build_pipeline(preprocessing_config: dict, model_config: dict, selection_con
     With `recency_config["enabled"]` the model is trained with recency weights (RecencyWeightedPipeline).
     """
     steps = [("prep", build_preprocessor(preprocessing_config, task=task))]
-    if selection_config and selection_config.get("enabled", False):
+    if selection_config and enabled_for(selection_config.get("enabled", False), task):
         steps.append(("select", VoteSelector(min_votes=selection_config.get("min_votes", 2),
                                              random_state=selection_config.get("random_state"), task=task)))
     steps.append(("model", build_model(model_config, task)))
     if recency_config and recency_config.get("enabled", False):
+        if model_config["type"] == "oblique_random_forest":      # its trees sit in a Pipeline, which takes no weights
+            raise ValueError("Recency weights don't work with oblique_random_forest: switch them off for this task.")
         return RecencyWeightedPipeline(steps, half_life_years=recency_config["half_life_years"], memory=memory)
     return Pipeline(steps, memory=memory)

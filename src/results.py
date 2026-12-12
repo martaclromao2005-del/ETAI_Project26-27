@@ -4,6 +4,8 @@ import os
 import numpy as np
 import pandas as pd
 
+from src.model import enabled_for
+
 
 def save_scores(path: str, row: dict) -> pd.DataFrame:
     """Appends one run to the CSV at `path` (created if needed) and returns all runs."""
@@ -24,14 +26,11 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
 
     cv, model, evaluation = config["cv"], config["model"][task], config["evaluation"][task]
     tuning = config.get("tuning", {})
-    tuning_enabled = tuning.get("enabled", False)
-    if isinstance(tuning_enabled, dict):                 # per task: {classification: true, regression: false}
-        tuning_enabled = tuning_enabled.get(task, False)
     tuning_line = (f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} inner folds, nested CV  "
-                   f"random_state={tuning['random_state']}" if tuning_enabled else "off")
+                   f"random_state={tuning['random_state']}" if enabled_for(tuning.get("enabled"), task) else "off")
     selection = config.get("feature_selection") or {}
     selection_line = (f"VoteSelector, min_votes={selection.get('min_votes', 2)} (inside the pipeline)"
-                      if selection.get("enabled") else "off")
+                      if enabled_for(selection.get("enabled"), task) else "off")
     recency = (config.get("recency_weights") or {}).get(task) or {}
     recency_line = f"half-life {recency['half_life_years']} years" if recency.get("enabled") else "off"
     prep = config["preprocessing"]

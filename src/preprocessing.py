@@ -669,32 +669,3 @@ def build_preprocessor(preprocessing_config: dict, task: str = "classification")
     if knn_features:
         branches.insert(2, ("knn", knn_pipeline, knn_features))
     return ColumnTransformer(branches)
-
-
-def imputation_error(X_train: pd.DataFrame, X_val: pd.DataFrame, columns: list, imputation_config: dict = None,
-                     strategies: list = None, n_hidden: int = 200, seed: int = 0) -> pd.DataFrame:
-    """
-    Not used by the pipeline: a check for the report. Mean absolute error of each numeric imputer's guesses for
-    values that are known but hidden on purpose.
-
-    `n_hidden` known values of each column in `columns` are hidden (set to NaN) in `X_val`; every imputer in
-    _NUMERIC_IMPUTERS is fitted on `X_train` (scaled first, as in the pipeline) and fills them back; the guesses are
-    compared with the truth in the original units. Both frames must hold ONLY the columns the imputer is allowed to see
-    (e.g. one branch of the ColumnTransformer), without columns built from the hidden ones (e.g. overdue_ratio).
-    Returns one row per column and one column per imputer (lower is better).
-    """
-    rng = np.random.default_rng(seed)
-    X_hidden, truth = X_val.copy(), {}
-    for column in columns:
-        hidden = rng.choice(X_hidden.index[X_hidden[column].notna()], n_hidden, replace=False)
-        truth[column] = X_hidden.loc[hidden, column].copy()
-        X_hidden.loc[hidden, column] = np.nan
-
-    errors = {}
-    for strategy in strategies or list(_NUMERIC_IMPUTERS):
-        steps = Pipeline([("scale", RobustScaler()),
-                          ("impute", _NUMERIC_IMPUTERS[strategy](imputation_config or {}, 42))]).fit(X_train)
-        filled = pd.DataFrame(steps["scale"].inverse_transform(steps.transform(X_hidden)),
-                              index=X_hidden.index, columns=X_hidden.columns)
-        errors[strategy] = {c: (filled.loc[v.index, c] - v).abs().mean() for c, v in truth.items()}
-    return pd.DataFrame(errors)
