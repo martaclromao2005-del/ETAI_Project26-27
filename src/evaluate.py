@@ -3,9 +3,6 @@ Evaluation on the development set: purged time-series cross-validation of the wh
 metrics, out-of-fold predictions and reports (classification and regression), a performance-by-group check,
 a paired comparison of two models and the one-off report on the locked test set.
 """
-import copy
-import time
-
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -15,8 +12,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import StratifiedKFold, cross_validate
 
-from src.model import build_pipeline, date_fit_params
-from src.preprocessing import _NUMERIC_IMPUTERS, task_preprocessing
+from src.model import date_fit_params
 
 
 class PurgedTimeSeriesSplit:
@@ -125,26 +121,6 @@ def cv_test_train_ratio(cv, X, groups=None) -> float:
     return float(np.mean([len(v) / len(t) for t, v in cv.split(X, groups=groups)]))
 
 
-def compare_numeric_imputers(config: dict, X, y, cv, scorers: dict, selection_metric: str, groups=None,
-                             task: str = "classification", strategies: list = None) -> pd.DataFrame:
-    """
-    Cross-validates the whole pipeline once per `numeric_strategy` (everything else as in `config`; feature selection
-    off, so only the imputer changes) and returns the mean and std of `selection_metric` over the folds and the time
-    it took. The imputer is fitted on the training part of every fold, so nothing leaks from the validation rows.
-    """
-    rows = []
-    for strategy in strategies or list(_NUMERIC_IMPUTERS):
-        preprocessing = copy.deepcopy(task_preprocessing(config["preprocessing"], task))
-        preprocessing["imputation"]["numeric_strategy"] = strategy
-        pipeline = build_pipeline(preprocessing, config["model"][task], None, task)
-        start = time.time()
-        fold_scores, _, _ = cross_validate_pipeline(pipeline, X, y, cv, scorers, selection_metric,
-                                                    groups=groups, task=task)
-        rows.append({"numeric_strategy": strategy, f"mean {selection_metric}": fold_scores["validation"].mean(),
-                     "std": fold_scores["validation"].std(ddof=1), "seconds": time.time() - start})
-    return pd.DataFrame(rows)
-
-
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
     """Per-fold table and the mean and std of every metric, as text."""
     lines = [
@@ -203,6 +179,23 @@ def fold_thresholds(y_true, proba, fold_ids) -> list:
     return [best_f1_threshold(y_true[fold_ids == f], proba[fold_ids == f]) for f in np.unique(fold_ids)]
 
 
+def honest_threshold_f1(y_true, proba, fold_ids) -> float:
+    """
+    The F1 with the threshold chosen honestly: each fold's rows are labelled with the median best threshold of the
+    OTHER folds, so no fold is graded with a threshold it helped choose. Pooled over all rows, like the F1 at the
+    chosen threshold, so the two numbers can be compared directly.
+    """
+    y_true, proba, fold_ids = np.asarray(y_true), np.asarray(proba), np.asarray(fold_ids)
+    folds = np.unique(fold_ids)
+    best = dict(zip(folds, fold_thresholds(y_true, proba, fold_ids)))
+    pred = np.zeros(len(y_true), dtype=int)
+    for f in folds:
+        others = np.median([best[g] for g in folds if g != f])
+        rows = fold_ids == f
+        pred[rows] = (proba[rows] >= others).astype(int)
+    return float(f1_score(y_true, pred, zero_division=0))
+
+
 def threshold_report(y_true, proba, threshold: float, fold_ids=None) -> str:
     """
     How good the chosen decision threshold is for F1 (the Kaggle metric), as text:
@@ -210,7 +203,9 @@ def threshold_report(y_true, proba, threshold: float, fold_ids=None) -> str:
         so a model is only useful if it beats it;
       - F1 at 0.50 and at the chosen threshold;
       - the share of customers predicted positive (close to 100% = the model is barely better than all-ones);
-      - the best threshold of each fold (are they close? then the choice is stable).
+      - the best threshold of each fold (are they close? then the choice is stable);
+      - the honest F1: the same folds chose the threshold and are graded with it, so the F1 at the chosen
+        threshold is slightly optimistic; here each fold uses the threshold chosen on the other folds.
     """
     y_true, proba = np.asarray(y_true), np.asarray(proba)
 
@@ -227,6 +222,9 @@ def threshold_report(y_true, proba, threshold: float, fold_ids=None) -> str:
         per_fold = fold_thresholds(y_true, proba, fold_ids)
         lines.append(f"  best threshold per fold: {', '.join(f'{t:.2f}' for t in per_fold)}   "
                      f"(median {np.median(per_fold):.2f}, pooled {best_f1_threshold(y_true, proba):.2f})")
+        if len(per_fold) > 1:
+            lines.append(f"  honest F1 (each fold's threshold chosen on the other folds): "
+                         f"{honest_threshold_f1(y_true, proba, fold_ids):.3f}")
     return "\n".join(lines)
 
 

@@ -2,13 +2,14 @@
 # Every choice that can change without editing code lives here: paths, cleaning rules, features, models,
 # hyperparameters, tuning. Both tasks (classification and regression) are configured side by side.
 
+# Tasks `python main.py` trains: both, or only one (`python main.py --task regression` overrides this list).
+# A task that is not trained reuses its saved model from models/ for the prediction files.
+tasks: [classification, regression]
+
 data:
-###############################333 VER ESTE PATH DA DATA $$##########################################################33
-  train_path: "Project_data/Train.csv"
+  train_path: "Project_data/train.csv"
   test_path: "Project_data/test.csv"
   clients_path: "Project_data/clientes.csv"
-
- ############################################################33
 
   id_column: "ID"
   customer_column: "customer_id"
@@ -325,55 +326,58 @@ preprocessing:
 # gradient_boosting | hist_gradient_boosting | xgboost | lightgbm | catboost
 model:
   classification:
-    type: "hist_gradient_boosting"
-    # Defaults = the values the last tuning run chose (28 Nov), so a run with tuning off is not an overfitting model
-    params: {max_iter: 127, learning_rate: 0.024, max_leaf_nodes: 4, min_samples_leaf: 33, random_state: 42}
-    # Other models' params, to swap in (class_weight "balanced" weights each class by 1 / its frequency):
-    # logistic_regression:    {max_iter: 2000, class_weight: balanced}
-    # naive_bayes:            {}
-    # decision_tree:          {random_state: 42, class_weight: balanced}
-    # random_forest:          {n_estimators: 200, random_state: 42, n_jobs: -1, class_weight: balanced}
-    # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
-    # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
-    # gradient_boosting:      {random_state: 42}
-    # hist_gradient_boosting: {max_iter: 127, learning_rate: 0.024, max_leaf_nodes: 4, min_samples_leaf: 33, random_state: 42}
-    # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
-
-     ###################### SEE THESE MODELS
-     
-    # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
-    # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
+    type: "catboost"
+    # Every params line below holds the hyperparameters that nested-CV Optuna tuning chose for that model
+    # (runs of 11-12 Dec 2026, same features and folds), so a run with tuning off uses tuned settings.
+    # Set tuning.enabled.classification: true to search them again (search spaces under tuning:).
+    params: {iterations: 122, learning_rate: 0.01956, depth: 4, l2_leaf_reg: 7.394, random_seed: 42}
+    # Other models' params, to swap in together with `type` (class_weight "balanced" weights each class by
+    # 1 / its frequency):
+    # logistic_regression:    {C: 0.02183, max_iter: 2000, class_weight: balanced}
+    # naive_bayes:            {var_smoothing: 0.09851}
+    # decision_tree:          {max_depth: 9, min_samples_leaf: 138, criterion: entropy, random_state: 42, class_weight: balanced}
+    # random_forest:          {n_estimators: 200, max_depth: 15, min_samples_leaf: 35, max_features: 0.5, random_state: 42, n_jobs: -1, class_weight: balanced}
+    # oblique_random_forest:  {n_estimators: 200, n_components: 17, max_depth: 9, min_samples_leaf: 55, random_state: 42, n_jobs: -1}
+    # adaboost:               {max_depth: 2, n_estimators: 184, learning_rate: 0.0235, random_state: 42}
+    # gradient_boosting:      {n_estimators: 51, learning_rate: 0.01154, max_depth: 4, min_samples_leaf: 47, subsample: 0.5906, random_state: 42}
+    # hist_gradient_boosting: {max_iter: 78, learning_rate: 0.03861, max_leaf_nodes: 5, min_samples_leaf: 25, l2_regularization: 1.925, random_state: 42}
+    # xgboost:                {n_estimators: 88, learning_rate: 0.01311, max_depth: 5, min_child_weight: 9.485, subsample: 0.5382, colsample_bytree: 0.6126, reg_lambda: 0.1823, reg_alpha: 0.2792, gamma: 2.785, random_state: 42, n_jobs: -1}
+    # lightgbm:               {n_estimators: 76, learning_rate: 0.0179, num_leaves: 8, min_child_samples: 8, subsample: 0.8166, colsample_bytree: 0.6591, reg_lambda: 1.829, random_state: 42, n_jobs: -1, verbose: -1}
+    # catboost:               {iterations: 122, learning_rate: 0.01956, depth: 4, l2_leaf_reg: 7.394, random_seed: 42}
   regression:
-    type: "hist_gradient_boosting"
+    type: "catboost"
     log_target: false                                 # tested: true predicts near the median and under-predicts (RMSE 2,178 vs 1,947)
-    # Defaults = the values the last tuning run chose (28 Nov)
-    params: {max_iter: 86, learning_rate: 0.085, max_leaf_nodes: 4, min_samples_leaf: 59, l2_regularization: 0.01, random_state: 42}
-    # Other models' params, to swap in:
-    # ridge:                  {alpha: 1.0}
-    # decision_tree:          {random_state: 42}
-    # random_forest:          {n_estimators: 200, random_state: 42, n_jobs: -1}
-    # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
-    # adaboost:               {max_depth: 3, n_estimators: 200, learning_rate: 0.5, random_state: 42}
-    # gradient_boosting:      {random_state: 42}
+    # Tuned values, as for classification (runs of 11-12 Dec 2026).
+    params: {iterations: 330, learning_rate: 0.01511, depth: 4, l2_leaf_reg: 1.182, random_seed: 42}
+    # Other models' params, to swap in together with `type`:
+    # ridge:                  {alpha: 1.0}           # not re-tuned with the current features (29 Nov run chose alpha 0.001)
+    # decision_tree:          {max_depth: 4, min_samples_leaf: 32, random_state: 42}
+    # random_forest:          {n_estimators: 200, max_depth: 11, min_samples_leaf: 12, max_features: 0.33, random_state: 42, n_jobs: -1}
+    # oblique_random_forest:  {n_estimators: 200, n_components: 30, max_depth: 10, min_samples_leaf: 10, random_state: 42, n_jobs: -1}
+    # adaboost:               {max_depth: 4, n_estimators: 75, learning_rate: 0.1094, random_state: 42}
+    # gradient_boosting:      {n_estimators: 146, learning_rate: 0.08096, max_depth: 3, min_samples_leaf: 28, subsample: 0.8558, random_state: 42}
     # hist_gradient_boosting: {max_iter: 86, learning_rate: 0.085, max_leaf_nodes: 4, min_samples_leaf: 59, l2_regularization: 0.01, random_state: 42}
-    # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
+    #   ^ tuned 28 Nov: RMSE 1,925, better than the 11 Dec tuning (nested 1,947), which chose:
+    #     {max_iter: 293, learning_rate: 0.07439, max_leaf_nodes: 3, min_samples_leaf: 89, l2_regularization: 0.009269, random_state: 42}
+    # xgboost:                {n_estimators: 101, learning_rate: 0.0865, max_depth: 2, min_child_weight: 16.21, subsample: 0.6933, colsample_bytree: 0.5231, reg_lambda: 0.3205, reg_alpha: 0.01097, random_state: 42, n_jobs: -1}
+    # lightgbm:               {n_estimators: 505, learning_rate: 0.02105, num_leaves: 4, min_child_samples: 27, subsample: 0.7897, colsample_bytree: 0.6404, reg_lambda: 0.1299, random_state: 42, n_jobs: -1, verbose: -1}
+    # catboost:               {iterations: 330, learning_rate: 0.01511, depth: 4, l2_leaf_reg: 1.182, random_seed: 42}
 
- ###################### SEE THESE MODELS
-
-    # lightgbm:               {n_estimators: 300, learning_rate: 0.05, num_leaves: 31, random_state: 42, n_jobs: -1, verbose: -1}
-    # catboost:               {iterations: 300, learning_rate: 0.05, depth: 6, random_seed: 42}
-
-# Recency weights: recent purchases count more when the regression model is trained (spend grows over the years).
-# A row's weight halves every `half_life_years`, counted back from the newest training row of each fold.
-# Off: tested on the 5 development folds (3 Dec) and HGB got worse: RMSE 1,925 without weights, 1,941 / 1,943 / 1,967
-# with a half-life of 4 / 2 / 1 years. To switch it on, set enabled: true.
+# Recency weights, per task: recent purchases count more when the model (and the feature-selection step, if it is
+# on) is trained. A row's weight halves every `half_life_years`, counted back from the newest training row of each
+# fold. Not available for oblique_random_forest.
+# Regression off: tested on the 5 development folds (3 Dec) and HGB got worse: RMSE 1,925 without weights,
+# 1,941 / 1,943 / 1,967 with a half-life of 4 / 2 / 1 years. To switch it on, set enabled: true.
 recency_weights:
+  classification: {enabled: false, half_life_years: 4}
   regression: {enabled: false, half_life_years: 4}
 
-# Learned step between preprocessing and the model (both tasks): keeps the features that at least
-# min_votes of three models (random forest, gradient boosting, L1 linear model) choose.
+# Learned step between preprocessing and the model: keeps the features that at least min_votes of three models
+# (random forest, gradient boosting, L1 linear model) choose. Per task (or one true/false for both).
 feature_selection:
-  enabled: false
+  enabled:
+    classification: false
+    regression: false
   min_votes: 2                                      # 1 (keep almost all) .. 3 (keep only unanimous)
   random_state: 42
   search_space:                                     # tuned together with the model when tuning is on
@@ -382,7 +386,7 @@ feature_selection:
 tuning:
   enabled:                                          # per task (or one true/false for both)
     classification: true 
-    regression: false                                # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
+    regression: true                                # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
   n_trials: 50                                      # 30 -> 50: the narrower ranges below are covered much better
   n_splits: 3                                       # purged time-series folds that score each candidate
   gap_days: 90

@@ -1,5 +1,7 @@
 """
-Entry point: `python main.py`.
+Entry point: `python main.py` trains the tasks listed under `tasks:` in config.yaml (both by default);
+`python main.py --task classification` (or regression, or both) overrides that list. A task that is not trained
+reuses its saved model from models/ for the prediction files.
 
 load config -> load and clean data (drop empty and duplicate rows: training only) -> features/target
 -> lock the test set (the latest rows, with a 90-day buffer) -> for each task (classification, then regression
@@ -11,6 +13,7 @@ on the customers who return):
    -> scoreboard + full report -> final refit on all labelled rows
 -> save the fitted pipelines -> predict the Kaggle test file and write the submission files
 """
+import argparse
 import json
 import os
 import shutil
@@ -28,7 +31,7 @@ from src.data import load_data
 from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
                           holdout_report, oof_classification_report, oof_regression_report,
                           best_f1_threshold, fold_thresholds, threshold_report)
-from src.model import build_pipeline, date_fit_params
+from src.model import build_pipeline, date_fit_params, enabled_for
 from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
                                split_trainval_test)
 from src.results import save_run, save_scores, save_submission
@@ -56,7 +59,7 @@ def get_search_space(config: dict, task: str) -> dict:
         space = {(k.replace("model__", "model__regressor__", 1) if k.startswith("model__") else k): v
                  for k, v in space.items()}
     selection_config = config.get("feature_selection") or {}
-    if selection_config.get("enabled", False):
+    if enabled_for(selection_config.get("enabled", False), task):
         space.update(selection_config.get("search_space") or {})
     return space
 
@@ -94,7 +97,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     n_jobs = cv_config.get("n_jobs", 1)
     groups = dates_dev.to_numpy()
     selection_config = config.get("feature_selection") or {}
-    selection_enabled = selection_config.get("enabled", False)
+    selection_enabled = enabled_for(selection_config.get("enabled", False), task)
     group_col = config["data"].get("group_column", "is_first_purchase")
     results_cfg = config.get("output", {})
 
@@ -126,9 +129,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     final_scores = fold_scores
 
     tuning_config = config.get("tuning", {})
-    tuning_enabled = tuning_config.get("enabled", False)
-    if isinstance(tuning_enabled, dict):                 # per task: {classification: true, regression: false}
-        tuning_enabled = tuning_enabled.get(task, False)
+    tuning_enabled = enabled_for(tuning_config.get("enabled", False), task)
     study = None
     if tuning_enabled:
         search_space = get_search_space(config, task)
@@ -237,8 +238,39 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     return final, threshold
 
 
+TASKS = ("classification", "regression")
+
+
+def tasks_to_run(config: dict) -> list:
+    """The tasks to train: `--task` on the command line if given, otherwise `tasks:` in config.yaml (default both)."""
+    parser = argparse.ArgumentParser(description="Train the pipelines and write the prediction files.")
+    parser.add_argument("--task", choices=[*TASKS, "both"], help="overrides `tasks:` in config.yaml")
+    choice = parser.parse_args().task
+    if choice:
+        return list(TASKS) if choice == "both" else [choice]
+    tasks = config.get("tasks") or list(TASKS)
+    tasks = [tasks] if isinstance(tasks, str) else list(tasks)
+    unknown = [t for t in tasks if t not in TASKS]
+    if unknown or not tasks:
+        raise ValueError(f"config.yaml `tasks` must list classification and/or regression, got {tasks}")
+    return [t for t in TASKS if t in tasks]                              # classification always first
+
+
+def load_saved(models_dir: str, task: str):
+    """The model saved by an earlier run, for a task not trained in this run (None if there is none)."""
+    path = os.path.join(models_dir, "classifier.joblib" if task == "classification" else "regressor.joblib")
+    if not os.path.exists(path):
+        return None
+    if task == "regression":
+        return joblib.load(path), None
+    with open(os.path.join(models_dir, "threshold.json")) as f:
+        return joblib.load(path), json.load(f)["threshold"]
+
+
 def main():
     config = load_config()
+    tasks = tasks_to_run(config)
+    print(f"Tasks trained in this run: {', '.join(tasks)}")
     run = datetime.now().strftime("%Y%m%d_%H%M%S")
     data_cfg, split_cfg, out_cfg = config["data"], config["test_set"], config.get("output", {})
     target_clf, target_reg, date_col = data_cfg["target_clf"], data_cfg["target_reg"], data_cfg["date_column"]
@@ -247,7 +279,7 @@ def main():
     df_raw, df_test_raw, clients = load_data(data_cfg["train_path"], data_cfg["test_path"], data_cfg["clients_path"])
     df_train = prepare_dataset(df_raw, clients, config, training=True)
     X, y, extras = split_features_target(df_train, data_cfg)
-    for task in ("classification", "regression"):                                # each task has its own feature list
+    for task in tasks:                                                           # each task has its own feature list
         check_feature_columns(X, task_preprocessing(config["preprocessing"], task))
 
     # 2. From here on, every decision uses the development set only; the latest rows stay locked.
@@ -257,30 +289,49 @@ def main():
     # Regression learns only from customers who returned (and have a recorded spend)
     reg_dev, reg_lock, reg_all = (regression_mask(t, data_cfg) for t in (y_dev, y_lock, y))
 
+    models_dir = out_cfg.get("models_dir", "models")
     cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")       # deleted at the end of the run
     try:
-        clf_pipe, threshold = run_task(
-            "classification",
-            dev=(X_dev, y_dev[target_clf], extras_dev[date_col]),
-            lock=(X_lock, y_lock[target_clf]),
-            full=(X, y[target_clf], extras[date_col]),
-            config=config, run=run, cache_dir=cache_dir)
-        reg_pipe, _ = run_task(
-            "regression",
-            dev=(X_dev.loc[reg_dev], y_dev.loc[reg_dev, target_reg], extras_dev.loc[reg_dev, date_col]),
-            lock=(X_lock.loc[reg_lock], y_lock.loc[reg_lock, target_reg]),
-            full=(X.loc[reg_all], y.loc[reg_all, target_reg], extras.loc[reg_all, date_col]),
-            config=config, run=run, cache_dir=cache_dir)
+        if "classification" in tasks:
+            clf_pipe, threshold = run_task(
+                "classification",
+                dev=(X_dev, y_dev[target_clf], extras_dev[date_col]),
+                lock=(X_lock, y_lock[target_clf]),
+                full=(X, y[target_clf], extras[date_col]),
+                config=config, run=run, cache_dir=cache_dir)
+        if "regression" in tasks:
+            reg_pipe, _ = run_task(
+                "regression",
+                dev=(X_dev.loc[reg_dev], y_dev.loc[reg_dev, target_reg], extras_dev.loc[reg_dev, date_col]),
+                lock=(X_lock.loc[reg_lock], y_lock.loc[reg_lock, target_reg]),
+                full=(X.loc[reg_all], y.loc[reg_all, target_reg], extras.loc[reg_all, date_col]),
+                config=config, run=run, cache_dir=cache_dir)
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)
 
-    # 3. Save the fitted pipelines: predicting never retrains
-    models_dir = out_cfg.get("models_dir", "models")
+    # 3. Save the fitted pipelines of the tasks trained now: predicting never retrains
     os.makedirs(models_dir, exist_ok=True)
-    joblib.dump(clf_pipe, os.path.join(models_dir, "classifier.joblib"))
-    joblib.dump(reg_pipe, os.path.join(models_dir, "regressor.joblib"))
-    with open(os.path.join(models_dir, "threshold.json"), "w") as f:
-        json.dump({"threshold": threshold}, f)
+    if "classification" in tasks:
+        joblib.dump(clf_pipe, os.path.join(models_dir, "classifier.joblib"))
+        with open(os.path.join(models_dir, "threshold.json"), "w") as f:
+            json.dump({"threshold": threshold}, f)
+    if "regression" in tasks:
+        joblib.dump(reg_pipe, os.path.join(models_dir, "regressor.joblib"))
+
+    # A task not trained now: its saved model from an earlier run completes the prediction files
+    for task in TASKS:
+        if task in tasks:
+            continue
+        saved = load_saved(models_dir, task)
+        if saved is None:
+            print(f"\nNo saved {task} model in {models_dir}/: prediction files not written. "
+                  f"Run `python main.py --task both` once to write them.")
+            return
+        print(f"\nUsing the saved {task} model from {models_dir}/ (not retrained in this run)")
+        if task == "classification":
+            clf_pipe, threshold = saved
+        else:
+            reg_pipe, _ = saved
 
     # 4. Predict the Kaggle test file (no row is ever dropped) and write the submission files
     df_test = prepare_dataset(df_test_raw, clients, config, training=False)
