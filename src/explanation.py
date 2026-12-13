@@ -1,0 +1,296 @@
+"""
+Explanations of a fitted pipeline: which features drive it overall (permutation importance and
+SHAP, `explain_global`) and why one person got their probability (SHAP and LIME, `explain_rows`).
+
+Permutation importance and LIME work on the original columns (they call the whole pipeline);
+SHAP works on the features as the model receives them, after preprocessing, the anomaly score
+and feature selection. With target encoding, every original column is still one feature.
+"""
+import os
+from turtle import right
+from xml.parsers.expat import model
+
+import matplotlib
+from xgboost import config
+matplotlib.use("Agg")                                   # saves figures without opening windows
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import shap
+from sklearn.base import clone
+from sklearn.inspection import permutation_importance
+
+import joblib
+import yaml
+
+from src.preprocessing import (
+    prepare_dataset, split_features_target, regression_mask,
+    split_trainval_test, task_preprocessing
+)
+from src.evaluate import build_cv_splitter
+from src.model import date_fit_params
+
+def input_columns(preprocessing_config: dict) -> list:
+    """The original columns the pipeline uses: numeric, categorical and the missingness flags."""
+    return (preprocessing_config["numeric_features"]
+             + preprocessing_config["log_features"]
+             + preprocessing_config["knn_features"]
+             + preprocessing_config["categorical_features"]
+             + preprocessing_config["binary_features"]
+             + [f"{c}_was_missing" for c in preprocessing_config.get("missing_indicator_sources", [])])
+
+
+def model_input(pipeline, X: pd.DataFrame) -> pd.DataFrame:
+    """The rows as the model receives them (every step before the model applied), with readable names."""
+    names = [name.split("__", 1)[-1] for name in pipeline[:-1].get_feature_names_out()]
+    return pd.DataFrame(pipeline[:-1].transform(X), columns=names, index=X.index)
+
+
+def permutation_importances(pipeline, X, y, cv, scoring: str, columns: list, dates,
+                            n_repeats: int = 5, random_state=None) -> pd.DataFrame:
+    """
+    How much `scoring` drops when one original column is shuffled, measured on the validation
+    rows of each fold by a copy of the pipeline fitted on that fold's training rows (on rows it
+    trained on, it would measure what the model memorised). Mean and std over the folds.
+    """
+    drops = []
+    for train_idx, val_idx in cv.split(X, y, groups=dates):
+        fitted = clone(pipeline).fit(
+            X.iloc[train_idx], y.iloc[train_idx],
+            **date_fit_params(pipeline, dates.iloc[train_idx])
+        )
+        result = permutation_importance(fitted, X.iloc[val_idx][columns], y.iloc[val_idx], scoring=scoring,
+                                        n_repeats=n_repeats, random_state=random_state)
+        drops.append(result.importances_mean)
+    drops = np.array(drops)
+    return (pd.DataFrame({"importance": drops.mean(axis=0), "std": drops.std(axis=0, ddof=1)}, index=columns)
+            .sort_values("importance", ascending=False))
+
+
+def shap_explanation(pipeline, X, X_background, n_background: int = 100,
+                     random_state=None, task: str = "classification") -> shap.Explanation:    
+    """
+    SHAP values of the probability of the positive class for the rows of `X`: per row, the
+    base value (the average probability over the background rows) plus the contributions
+    equals the model's probability. Tree models use TreeExplainer (exact and fast); other
+    models use SHAP's model-agnostic explainer (slower).
+    """
+    Z = model_input(pipeline, X)
+    background = model_input(pipeline, X_background.sample(min(n_background, len(X_background)),
+                                                            random_state=random_state))
+    model = pipeline[-1]
+    if task == "classification":
+        try:
+            explanation = shap.TreeExplainer(model, data=background, model_output="probability")(Z)
+        except Exception:
+            explainer = shap.Explainer(
+                lambda z: model.predict_proba(z)[:, 1],
+                background.to_numpy(),
+                feature_names=list(Z.columns),
+                seed=random_state
+            )
+            explanation = explainer(Z.to_numpy())
+    else:
+        explanation = shap.TreeExplainer(model)(Z)
+    if explanation.values.ndim == 3:                    # one set of values per class: keep the positive class
+        explanation = explanation[:, :, 1]
+    return explanation
+
+
+def plot_rankings(table: pd.DataFrame, metric: str, path: str,
+                  task: str = "classification") -> None:    
+    """
+    Saves the two global rankings side by side, in the same feature order: permutation importance
+    (mean ± std over folds) and mean |SHAP|.
+    """
+    table = table.iloc[::-1]
+    fig, (left, right) = plt.subplots(1, 2, sharey=True, figsize=(11, 0.4 * len(table) + 1.6))
+    left.barh(table.index, table["importance"].fillna(0), xerr=table["std"].fillna(0), color="#2a78d6")
+    left.axvline(0, color="grey", linewidth=0.8)
+    left.set_xlabel(f"drop in {metric} when the column is shuffled")
+    left.set_title("Permutation importance: helps the model be right")
+    right.barh(table.index, table["mean_abs_shap"].fillna(0), color="#eb6834")
+    unit = "probability" if task == "classification" else "predicted spending (€)"
+    right.set_xlabel(f"mean |SHAP| (change in {unit})")
+    right.set_title("SHAP: moves the predictions")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def explain_global(pipeline, X, y, cv, config: dict, out_dir: str,
+                   dates, task: str = "classification") -> str:
+    """
+    Saves the global explanations of the fitted pipeline to `out_dir` (permutation importance,
+    SHAP bar and beeswarm plots, and both rankings side by side) and returns a report comparing
+    the two rankings.
+    """
+    explain_config = config["explain"]
+    seed = explain_config.get("random_state")
+    os.makedirs(out_dir, exist_ok=True)
+    preprocessing_config = task_preprocessing(config["preprocessing"], task)
+    metric = config["evaluation"][task]["selection_metric"]
+
+    importances = permutation_importances(
+        pipeline, X, y, cv, metric,
+        input_columns(preprocessing_config), dates,
+        explain_config.get("n_repeats", 5), seed
+    )
+    sample = X.sample(min(explain_config.get("n_rows", 1000), len(X)), random_state=seed)
+    explanation = shap_explanation(
+        pipeline, sample, X,
+        explain_config.get("n_background", 100), seed, task
+    )
+    mean_abs_shap = pd.Series(np.abs(explanation.values).mean(axis=0), index=explanation.feature_names)
+
+    ax = importances["importance"][::-1].plot.barh(xerr=importances["std"][::-1], color="#2a78d6", figsize=(7, 4))
+    ax.set_xlabel(f"drop in {metric} when the column is shuffled")
+    ax.set_title("Permutation importance (validation rows of each fold)")
+    plt.tight_layout()
+    plt.savefig(os.path.join(out_dir, "permutation_importance.png"), dpi=150)
+    plt.close("all")
+    for name, plot in [("shap_bar", shap.plots.bar), ("shap_beeswarm", shap.plots.beeswarm)]:
+        plot(explanation, max_display=15, show=False)
+        plt.tight_layout()
+        plt.savefig(os.path.join(out_dir, f"{name}.png"), dpi=150)
+        plt.close("all")
+
+    table = importances.join(mean_abs_shap.rename("mean_abs_shap"), how="outer")
+    table = table.sort_values("importance", ascending=False)
+    plot_rankings(table, metric, os.path.join(out_dir, "rankings.png"), task)
+    table.to_csv(os.path.join(out_dir, "rankings.csv"))
+    unit = "probability" if task == "classification" else "predicted spending"
+
+    return ("\nGlobal explanations of the final model\n"
+            f"Permutation importance: drop in {metric} on the validation rows of each fold "
+            "(original columns).\n"
+            f"mean |SHAP|: average change in {unit}, on {len(sample)} development rows "
+            "(features the model receives).\n"
+            + table.to_string(float_format=lambda v: f"{v:.4f}", na_rep="")
+            + f"\nPlots: {out_dir} (rankings.png: both rankings side by side)\n")
+
+
+def explain_rows(pipeline, X, rows: pd.DataFrame, config: dict, out_dir: str,
+                 task: str = "classification") -> str:
+    """
+    Explains each row with a SHAP waterfall and returns a report
+    of the most important feature contributions.
+    """
+    if rows.empty:
+        return ""
+
+    explain_config = config["explain"]
+    seed = explain_config.get("random_state")
+    os.makedirs(out_dir, exist_ok=True)
+
+    explanation = shap_explanation(
+        pipeline, rows, X, explain_config.get("n_background", 100), seed, task
+    )
+
+    predictions = (pipeline.predict_proba(rows)[:, 1] if task == "classification"
+                   else pipeline.predict(rows))
+
+    report = "\nLocal explanations\n"
+
+    for i, row_id in enumerate(rows.index):
+        person = explanation[i]
+
+        shap.plots.waterfall(person, max_display=10, show=False)
+        plt.tight_layout()
+        plt.savefig(os.path.join(out_dir, f"shap_waterfall_{row_id}.png"), dpi=150)
+        plt.close("all")
+
+        contributions = pd.Series(explanation.values[i], index=explanation.feature_names)
+        top = contributions.reindex(contributions.abs().sort_values(ascending=False).index)[:5]
+
+        report += (f"\nRow {row_id}: prediction {predictions[i]:.3f}\n"
+                   f"  SHAP (base {float(np.asarray(explanation.base_values[i]).item()):.3f} "
+                   "+ contributions = prediction):\n"
+                   + "".join(f"    {name:<30s} {value:+.3f}\n" for name, value in top.items()))
+
+    return report + f"\nPlots: {out_dir}\n"
+
+if __name__ == "__main__":
+
+    with open("config.yaml", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    config["explain"] = {
+        "n_rows": 300,
+        "n_background": 100,
+        "n_repeats": 5,
+        "random_state": 42
+    }
+
+    data_cfg = config["data"]
+
+    # Load fitted models
+    clf_pipe = joblib.load("models/classifier.joblib")
+    reg_pipe = joblib.load("models/regressor.joblib")
+
+    # Prepare data
+    train = pd.read_csv(data_cfg["train_path"])
+    clients = pd.read_csv(data_cfg["clients_path"])
+
+    df = prepare_dataset(train, clients, config, training=True)
+    X, y, extras = split_features_target(df, data_cfg)
+
+    # Development and locked test split
+    X_dev, X_lock, y_dev, y_lock, extras_dev, extras_lock = split_trainval_test(
+        X, y, extras,
+        data_cfg["date_column"],
+        config["test_set"]["size"],
+        config["test_set"]["buffer_days"]
+    )
+
+    reg_mask = regression_mask(y_dev, data_cfg)
+    cv = build_cv_splitter(config["cv"])
+
+    # Classification - global explanations
+    print("\nCLASSIFICATION", flush=True)
+
+    print(explain_global(
+        clf_pipe, X_dev, y_dev[data_cfg["target_clf"]],
+        cv, config, "results/shap/classification",
+        extras_dev[data_cfg["date_column"]],
+        task="classification"
+    ), flush=True)
+
+    # Classification - local explanations
+    sample = X_dev.sample(min(200, len(X_dev)), random_state=42)
+    probs = clf_pipe.predict_proba(sample)[:, 1]
+    rows = sample.iloc[[int(np.argmin(probs)), int(np.argmax(probs))]]
+
+    print(explain_rows(
+        clf_pipe, X_dev, rows, config,
+        "results/shap/classification/local",
+        task="classification"
+    ), flush=True)
+
+    # Regression - development data
+    X_reg = X_dev.loc[reg_mask]
+    y_reg = y_dev.loc[reg_mask, data_cfg["target_reg"]]
+    dates_reg = extras_dev.loc[reg_mask, data_cfg["date_column"]]
+
+    # Regression - global explanations
+    print("\nREGRESSION", flush=True)
+
+    print(explain_global(
+        reg_pipe, X_reg, y_reg,
+        cv, config, "results/shap/regression",
+        dates_reg,
+        task="regression"
+    ), flush=True)
+
+    # Regression - local explanations
+    sample = X_reg.sample(min(200, len(X_reg)), random_state=42)
+    preds = reg_pipe.predict(sample)
+    rows = sample.iloc[[int(np.argmin(preds)), int(np.argmax(preds))]]
+
+    print(explain_rows(
+        reg_pipe, X_reg, rows, config,
+        "results/shap/regression/local",
+        task="regression"
+    ), flush=True)
+
+    print("\nAll explanations saved to results/shap/")
