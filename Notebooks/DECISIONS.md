@@ -309,8 +309,27 @@ who has no history but is known in `clientes.csv`, and with a returning customer
 
 ## 8. Explainability
 
-**TODO:** SHAP for both models: global importance and direction, plus explanations for individual customers.
+We used three methods to understand the models' predictions:
+- **Permutation importance:** measures how much performance drops when a feature is shuffled across the 5 time-series CV folds.
+- **SHAP:** identifies the most influential features overall and explains individual predictions.
+- **LIME:** provides a second explanation for individual classification predictions.
 
+### Classification — CatBoost
+
+- `purchase_count_365d` and `purchase_rate` were the most important features in both SHAP and permutation importance.
+- Customer 1587 had a 25.8% probability of returning, with purchase frequency and previous purchases contributing negatively.
+- Customer 4744 had a 96.7% probability of returning, with the same features contributing positively.
+- LIME identified similar features, but its fidelity R² was 0.27 and 0.52, so its explanations should be interpreted with caution.
+
+### Regression — HistGradientBoosting
+
+- `spend_per_year` was the most important feature in both methods, followed by recent spending and previous purchase values.
+- Customer 6421 had a predicted spend of €358, mainly reduced by annual spending and previous purchase values.
+- Customer 4180 had a predicted spend of €11,330, mainly increased by annual spending, previous purchase values and recent spending.
+
+**Conclusion.** Purchase frequency is especially important for predicting repeat purchases, while historical spending drives predicted future spending. These explanations can help the commercial team understand and prioritize customers.
+
+Plots and rankings are saved in `results/shap/`.
 ---
 
 ## Known limitations

@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import shap
+from lime.lime_tabular import LimeTabularExplainer
 from sklearn.base import clone
 from sklearn.inspection import permutation_importance
 
@@ -97,6 +98,38 @@ def shap_explanation(pipeline, X, X_background, n_background: int = 100,
     return explanation
 
 
+def lime_explanations(pipeline, X_background, X_rows, preprocessing_config: dict, num_features: int = 5,
+                      random_state=None) -> list:
+    """
+    One LIME explanation per row of `X_rows`, in the original columns: LIME samples people
+    around the row (spread taken from `X_background`), asks the whole pipeline for their
+    probabilities and fits a small weighted linear model. `num_features` is how many features
+    that model may use. LIME can't sample gaps, so gaps are filled first (median, or the most
+    frequent category).
+    """
+    columns = input_columns(preprocessing_config)
+    categorical = preprocessing_config["categorical_features"]
+    categories = {c: list(pd.Categorical(X_background[c].dropna()).categories) for c in categorical}
+
+    def encode(X):                                      # LIME needs numbers: categories become codes
+        out = X[columns].copy()
+        for c in categorical:
+            out[c] = out[c].fillna(X_background[c].mode()[0]).map({v: i for i, v in enumerate(categories[c])})
+        return out.fillna(X_background[columns].median(numeric_only=True)).to_numpy(dtype=float)
+
+    def predict_proba(rows):                            # codes back to categories, then the whole pipeline
+        X = pd.DataFrame(rows, columns=columns)
+        for c in categorical:
+            X[c] = [categories[c][int(round(code))] for code in X[c]]
+        return pipeline.predict_proba(X)
+
+    explainer = LimeTabularExplainer(
+        encode(X_background), feature_names=columns, class_names=["no", "yes"], mode="classification",
+        categorical_features=[columns.index(c) for c in categorical],
+        categorical_names={columns.index(c): categories[c] for c in categorical}, random_state=random_state)
+    return [explainer.explain_instance(row, predict_proba, num_features=num_features) for row in encode(X_rows)]
+
+
 def plot_rankings(table: pd.DataFrame, metric: str, path: str,
                   task: str = "classification") -> None:    
     """
@@ -113,6 +146,34 @@ def plot_rankings(table: pd.DataFrame, metric: str, path: str,
     unit = "probability" if task == "classification" else "predicted spending (€)"
     right.set_xlabel(f"mean |SHAP| (change in {unit})")
     right.set_title("SHAP: moves the predictions")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def plot_person(row_id, probability: float, base_value: float, contributions: pd.Series, values: pd.Series,
+                lime, path: str, max_features: int = 8) -> None:
+    """
+    Saves one person's SHAP contributions (red up, blue down) and LIME weights (green up, red down)
+    side by side. `values` are the person's values, by feature, shown next to the SHAP names.
+    """
+    top = contributions.reindex(contributions.abs().sort_values(ascending=False).index)[:max_features][::-1]
+    top.index = [f"{name} = {values[name]}" for name in top.index]
+    rules = pd.Series(dict(lime.as_list()))[::-1]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(12, 0.45 * max(len(top), len(rules)) + 1.8))
+    bars = left.barh(top.index, top.values, color=np.where(top.values > 0, "#d6336c", "#2a78d6"))
+    left.bar_label(bars, fmt="%+.3f", padding=3)
+    left.axvline(0, color="grey", linewidth=0.8)
+    left.set_xlabel("contribution to the probability")
+    left.set_title(f"SHAP: average person {base_value:.2f} -> this person {probability:.2f}")
+    bars = right.barh(rules.index, rules.values, color=np.where(rules.values > 0, "#2f9e44", "#e03131"))
+    right.bar_label(bars, fmt="%+.3f", padding=3)
+    right.axvline(0, color="grey", linewidth=0.8)
+    right.set_xlabel("weight in LIME's local linear model")
+    right.set_title(f"LIME: local model {lime.local_pred[0]:.2f}, fidelity R2 {lime.score:.2f}")
+    for ax in (left, right):
+        ax.margins(x=0.25)
+    fig.suptitle(f"Row {row_id}: probability {probability:.2f}", fontweight="bold")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -173,8 +234,8 @@ def explain_global(pipeline, X, y, cv, config: dict, out_dir: str,
 def explain_rows(pipeline, X, rows: pd.DataFrame, config: dict, out_dir: str,
                  task: str = "classification") -> str:
     """
-    Explains each row with a SHAP waterfall and returns a report
-    of the most important feature contributions.
+    Explains each row with SHAP waterfall and, for classification,
+    LIME explanations and a side-by-side comparison.
     """
     if rows.empty:
         return ""
@@ -190,10 +251,24 @@ def explain_rows(pipeline, X, rows: pd.DataFrame, config: dict, out_dir: str,
     predictions = (pipeline.predict_proba(rows)[:, 1] if task == "classification"
                    else pipeline.predict(rows))
 
+    # LIME only for classification
+    if task == "classification":
+        preprocessing_config = task_preprocessing(config["preprocessing"], task)
+        limes = lime_explanations(
+            pipeline, X, rows, preprocessing_config,
+            explain_config.get("lime_num_features", 5), seed
+        )
+
     report = "\nLocal explanations\n"
 
     for i, row_id in enumerate(rows.index):
         person = explanation[i]
+
+        # Show original values in SHAP plots
+        person.data = np.array([
+            rows.iloc[i].get(name, value)
+            for name, value in zip(person.feature_names, person.data)
+        ], dtype=object)
 
         shap.plots.waterfall(person, max_display=10, show=False)
         plt.tight_layout()
@@ -203,12 +278,34 @@ def explain_rows(pipeline, X, rows: pd.DataFrame, config: dict, out_dir: str,
         contributions = pd.Series(explanation.values[i], index=explanation.feature_names)
         top = contributions.reindex(contributions.abs().sort_values(ascending=False).index)[:5]
 
+        base_value = float(np.asarray(explanation.base_values[i]).item())
+
         report += (f"\nRow {row_id}: prediction {predictions[i]:.3f}\n"
-                   f"  SHAP (base {float(np.asarray(explanation.base_values[i]).item()):.3f} "
+                   f"  SHAP (base {base_value:.3f} "
                    "+ contributions = prediction):\n"
                    + "".join(f"    {name:<30s} {value:+.3f}\n" for name, value in top.items()))
 
+        # LIME plots and report only for classification
+        if task == "classification":
+            lime = limes[i]
+
+            lime.as_pyplot_figure()
+            plt.tight_layout()
+            plt.savefig(os.path.join(out_dir, f"lime_{row_id}.png"), dpi=150)
+            plt.close("all")
+
+            plot_person(
+                row_id, predictions[i], base_value, contributions,
+                pd.Series(person.data, index=person.feature_names),
+                lime, os.path.join(out_dir, f"person_{row_id}.png")
+            )
+
+            report += (f"  LIME (local linear model, fidelity R2 {lime.score:.2f}):\n"
+                       + "".join(f"    {rule:<30s} {weight:+.3f}\n"
+                                 for rule, weight in lime.as_list()))
+
     return report + f"\nPlots: {out_dir}\n"
+
 
 if __name__ == "__main__":
 
@@ -219,7 +316,8 @@ if __name__ == "__main__":
         "n_rows": 300,
         "n_background": 100,
         "n_repeats": 5,
-        "random_state": 42
+        "random_state": 42,
+        "lime_num_features": 5
     }
 
     data_cfg = config["data"]

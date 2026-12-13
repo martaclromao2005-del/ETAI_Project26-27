@@ -345,10 +345,10 @@ model:
     # lightgbm:               {n_estimators: 76, learning_rate: 0.0179, num_leaves: 8, min_child_samples: 8, subsample: 0.8166, colsample_bytree: 0.6591, reg_lambda: 1.829, random_state: 42, n_jobs: -1, verbose: -1}
     # catboost:               {iterations: 122, learning_rate: 0.01956, depth: 4, l2_leaf_reg: 7.394, random_seed: 42}
   regression:
-    type: "catboost"
+    type: "hist_gradient_boosting"
     log_target: false                                 # tested: true predicts near the median and under-predicts (RMSE 2,178 vs 1,947)
     # Tuned values, as for classification (runs of 11-12 Dec 2026).
-    params: {iterations: 330, learning_rate: 0.01511, depth: 4, l2_leaf_reg: 1.182, random_seed: 42}
+    params: {max_iter: 86, learning_rate: 0.085, max_leaf_nodes: 4, min_samples_leaf: 59, l2_regularization: 0.01, random_state: 42}
     # Other models' params, to swap in together with `type`:
     # ridge:                  {alpha: 1.0}           # not re-tuned with the current features (29 Nov run chose alpha 0.001)
     # decision_tree:          {max_depth: 4, min_samples_leaf: 32, random_state: 42}
@@ -385,8 +385,8 @@ feature_selection:
 
 tuning:
   enabled:                                          # per task (or one true/false for both)
-    classification: true 
-    regression: true                                # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
+    classification: false 
+    regression: false                                # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
   n_trials: 50                                      # 30 -> 50: the narrower ranges below are covered much better
   n_splits: 3                                       # purged time-series folds that score each candidate
   gap_days: 90
