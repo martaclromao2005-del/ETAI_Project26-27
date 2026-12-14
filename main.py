@@ -343,6 +343,13 @@ def main():
     print(f"\nSaved Kaggle submission to {out_cfg.get('submission_path', 'results/submission.csv')} "
           f"({len(preds)} rows, {int(preds[target_clf].sum())} predicted to return)")
 
+    # The final fitted pipeline: what predict.py loads to predict new data.
+    model_path = config.get("output", {}).get("model_path", "models/model.joblib")
+    os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
+    pipeline.set_params(memory=None)                # the cache folder was deleted; the saved model doesn't need it
+    joblib.dump(pipeline, model_path)
+    print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}"
+          f"\nModel saved for predict.py: {model_path}")
 
 if __name__ == "__main__":
     main()

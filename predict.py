@@ -33,8 +33,10 @@ def load_artifacts(config: dict):
 
 def required_columns(config: dict) -> list:
     """Raw columns a purchase must contain: the header of the Kaggle test file, minus the optional ones."""
-    header = pd.read_csv(config["data"]["test_path"], nrows=0).columns
-    return [c for c in header if c not in OPTIONAL_COLUMNS]
+    try:
+        header = pd.read_csv(config["data"]["test_path"], nrows=0).columns
+    except FileNotFoundError:
+        return []
 
 
 def numeric_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -83,6 +85,8 @@ def main():
     if args.mode == "batch":
         df_raw = pd.read_csv(args.input)
         extras, proba, spend = score(df_raw, clients, clf, reg, config)
+        if len(proba) != len(df_raw):
+            sys.exit(f"Row count mismatch: {len(df_raw)} rows in, {len(proba)} out. Nothing saved.")
         path = args.output or config.get("output", {}).get("submission_path", "results/submission.csv")
         preds = save_submission(path, extras, proba, spend, data_cfg, threshold)
         print(f"{len(preds)} rows in, {len(df_raw)} rows expected | {int(preds[data_cfg['target_clf']].sum())} "

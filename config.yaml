@@ -56,7 +56,7 @@ diagnostics:
   redundant_columns: [
     "random_noise", "customer_type", "company_name", "address",
     "warehouse", "commercial_zone", "country_or_region",
-    "island", "municipality", "city", "postal_code"           # commercial_region is kept: classification feature
+    "island", "municipality", "city", "postal_code"          
   ]
   redundant_client_columns: ["street"]
   # columns that arrive as float because of missing values
@@ -517,3 +517,4 @@ output:
   scoreboard: "results/runs.csv"                    # one row per run; delete it when the data, cleaning or folds change
   submission_path: "results/submission.csv"         # Kaggle file; <name>_spend.csv and <name>_full.csv are written beside it
   models_dir: "models"                              # fitted pipelines, so predicting never retrains
+  model_path: "models/model.joblib"  

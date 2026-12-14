@@ -6,3 +6,5 @@ __pycache__/
 *.egg-info/
 results/
 ETAIvenv/
+models/
+predictions.csv
