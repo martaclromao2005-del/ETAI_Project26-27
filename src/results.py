@@ -4,6 +4,7 @@ import os
 import numpy as np
 import pandas as pd
 
+from src.evaluate import train_window
 from src.model import enabled_for
 
 
@@ -33,6 +34,7 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
                       if enabled_for(selection.get("enabled"), task) else "off")
     recency = (config.get("recency_weights") or {}).get(task) or {}
     recency_line = f"half-life {recency['half_life_years']} years" if recency.get("enabled") else "off"
+    window = train_window(cv, task)
     prep = config["preprocessing"]
     header = (
         f"Run: {run}  (task: {task})\n"
@@ -41,7 +43,8 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
         f"Preprocessing: encoder={prep['encoder']}  scaler={prep['scaler']}  "
         f"outliers={prep.get('outliers', {}).get('method', 'none')}  "
         f"imputation={prep.get('imputation', {}).get('numeric_strategy')}\n"
-        f"CV: {cv['n_splits']} {cv.get('type', 'time_series')} folds  gap_days={cv.get('gap_days')}\n"
+        f"CV: {cv['n_splits']} {cv.get('type', 'time_series')} folds  gap_days={cv.get('gap_days')}  "
+        f"training window: {'last ' + str(window) + ' years' if window else 'all years'}\n"
         f"Metrics: {evaluation['metrics']}  selection metric: {evaluation['selection_metric']}\n"
         f"Feature selection: {selection_line}\n"
         f"Recency weights: {recency_line}\n"

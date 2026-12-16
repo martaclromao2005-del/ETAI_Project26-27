@@ -29,7 +29,7 @@ from sklearn.metrics import f1_score
 
 from src.data import load_data
 from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
-                          holdout_report, oof_classification_report, oof_regression_report,
+                          holdout_report, oof_classification_report, oof_regression_report, recent_rows, train_window,
                           best_f1_threshold, fold_thresholds, threshold_report)
 from src.model import build_pipeline, date_fit_params, enabled_for
 from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
@@ -93,7 +93,9 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     metrics, selection_metric = eval_cfg["metrics"], eval_cfg["selection_metric"]
     scorers = build_scorers(metrics)
     cv_config = config["cv"]
-    cv = build_cv_splitter(cv_config)
+    window = train_window(cv_config, task)               # None = expanding window (all past years train)
+    window_label = f"last {window} years" if window else "all years"
+    cv = build_cv_splitter(cv_config, task)
     n_jobs = cv_config.get("n_jobs", 1)
     groups = dates_dev.to_numpy()
     selection_config = config.get("feature_selection") or {}
@@ -105,7 +107,8 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     print(f"{task.upper()}   |   model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold {cv_config.get('type', 'time_series')} CV   |   feature selection: "
           f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
-    print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)")
+    print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)"
+          f"   |   training window: {window_label}")
 
     prep_cfg = task_preprocessing(config["preprocessing"], task)                  # shared settings + this task's features
     recency_cfg = (config.get("recency_weights") or {}).get(task) or {}
@@ -137,7 +140,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         inner_cv = build_cv_splitter({"type": cv_config.get("type", "time_series"), "n_splits": tuning_config["n_splits"],
                                       "gap_days": tuning_config.get("gap_days", cv_config.get("gap_days", 90)),
-                                      "random_state": tuning_seed})
+                                      "max_train_years": window, "random_state": tuning_seed})
 
         # Honest estimate on the same outer folds; its out-of-fold predictions feed the reports.
         print(f"\nTuning ({n_trials} trials, nested CV) ... this takes a while", flush=True)
@@ -186,9 +189,10 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
         report += "\n\n" + oof_regression_report(y_oof, p_oof)
         report += "\n\n" + fairness_report(y_oof, p_oof, X_oof, group_col=group_col, task=task)
 
-    # Refit on the development rows, then the one assessment on the locked test set
-    pipeline.fit(X_dev, y_dev, **date_fit_params(pipeline, dates_dev))
-    refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
+    # Refit on the development rows (inside the training window), then the one assessment on the locked test set
+    keep = recent_rows(dates_dev, window)
+    pipeline.fit(X_dev[keep], y_dev[keep], **date_fit_params(pipeline, dates_dev[keep]))
+    refit = f"Final model: {model_type} refit on {int(keep.sum())} development rows ({window_label})."
     if selection_enabled:
         try:
             all_features = pipeline.named_steps["prep"].get_feature_names_out()
@@ -206,7 +210,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     row = {"run": run, "task": task, "data": config["data"]["train_path"], "model": model_type, "tuned": tuning_enabled,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
            "feature_selection": f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off",
-           "recency_weights": recency,
+           "recency_weights": recency, "train_window": f"{window}y" if window else "all",
            "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor, **f1_scores,
@@ -216,12 +220,14 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(results_cfg.get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
-    same = same.assign(recency_weights=same["recency_weights"].fillna("off"))      # runs from before this option
+    same = same.assign(recency_weights=same["recency_weights"].fillna("off"),      # runs from before these options
+                       train_window=same["train_window"].fillna("all"))
     # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
     f1_columns = [c for c in ["f1", "f1_floor", "threshold"] if task == "classification" and c in same.columns]
     f1_columns += [c for c in ["mae", "r2"] if task == "regression" and c in same.columns]   # empty for old runs
     board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "feature_selection", "recency_weights", "mean", "std", "untuned", "floor"] + f1_columns]
+             [["run", "model", "tuned", "feature_selection", "recency_weights", "train_window", "mean", "std", "untuned",
+               "floor"] + f1_columns]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs of this task on the same data and metric; best first)\n{board}")
@@ -230,10 +236,12 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     path = save_run(results_cfg.get("results_dir", "results"), f"{task}_{run}", config, report, task=task)
     print(f"\n{refit}\nFull report: {path}")
 
-    # The model that predicts: same hyperparameters, refit on every labelled row (the locked rows included)
+    # The model that predicts: same hyperparameters, refit on every labelled row in the training window (the
+    # locked rows included)
     final = pipeline
     if config["test_set"].get("refit_on_all", True):
-        final = clone(pipeline).fit(X_full, y_full, **date_fit_params(pipeline, dates_full))
+        keep = recent_rows(dates_full, window)
+        final = clone(pipeline).fit(X_full[keep], y_full[keep], **date_fit_params(pipeline, dates_full[keep]))
     final.set_params(memory=None)
     return final, threshold
 
@@ -241,11 +249,17 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
 TASKS = ("classification", "regression")
 
 
-def tasks_to_run(config: dict) -> list:
-    """The tasks to train: `--task` on the command line if given, otherwise `tasks:` in config.yaml (default both)."""
+def parse_args():
     parser = argparse.ArgumentParser(description="Train the pipelines and write the prediction files.")
     parser.add_argument("--task", choices=[*TASKS, "both"], help="overrides `tasks:` in config.yaml")
-    choice = parser.parse_args().task
+    parser.add_argument("--train-years", type=float, metavar="YEARS",
+                        help="overrides cv.max_train_years for both tasks: train only on the last YEARS years "
+                             "(0 = all years, the expanding window)")
+    return parser.parse_args()
+
+
+def tasks_to_run(config: dict, choice: str = None) -> list:
+    """The tasks to train: `--task` on the command line if given, otherwise `tasks:` in config.yaml (default both)."""
     if choice:
         return list(TASKS) if choice == "both" else [choice]
     tasks = config.get("tasks") or list(TASKS)
@@ -269,7 +283,10 @@ def load_saved(models_dir: str, task: str):
 
 def main():
     config = load_config()
-    tasks = tasks_to_run(config)
+    args = parse_args()
+    if args.train_years is not None:
+        config["cv"]["max_train_years"] = args.train_years or None
+    tasks = tasks_to_run(config, args.task)
     print(f"Tasks trained in this run: {', '.join(tasks)}")
     run = datetime.now().strftime("%Y%m%d_%H%M%S")
     data_cfg, split_cfg, out_cfg = config["data"], config["test_set"], config.get("output", {})
@@ -343,13 +360,6 @@ def main():
     print(f"\nSaved Kaggle submission to {out_cfg.get('submission_path', 'results/submission.csv')} "
           f"({len(preds)} rows, {int(preds[target_clf].sum())} predicted to return)")
 
-    # The final fitted pipeline: what predict.py loads to predict new data.
-    model_path = config.get("output", {}).get("model_path", "models/model.joblib")
-    os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
-    pipeline.set_params(memory=None)                # the cache folder was deleted; the saved model doesn't need it
-    joblib.dump(pipeline, model_path)
-    print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}"
-          f"\nModel saved for predict.py: {model_path}")
 
 if __name__ == "__main__":
     main()

@@ -342,7 +342,7 @@ if __name__ == "__main__":
     )
 
     reg_mask = regression_mask(y_dev, data_cfg)
-    cv = build_cv_splitter(config["cv"])
+    cv = build_cv_splitter(config["cv"], task="classification")
 
     # Classification - global explanations
     print("\nCLASSIFICATION", flush=True)
@@ -375,7 +375,7 @@ if __name__ == "__main__":
 
     print(explain_global(
         reg_pipe, X_reg, y_reg,
-        cv, config, "results/shap/regression",
+        build_cv_splitter(config["cv"], task="regression"), config, "results/shap/regression",
         dates_reg,
         task="regression"
     ), flush=True)

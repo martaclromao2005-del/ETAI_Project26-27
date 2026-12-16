@@ -40,6 +40,14 @@ cv:
   type: "time_series"                               # time_series (purged, expanding window) | stratified (classification only)
   n_splits: 5
   gap_days: 90                                      # purge between training and validation = the target window
+  # Training window. null = expanding window: every fold trains on all earlier years (the default).
+  # A number = sliding window: only the last N years train, in every fold AND in the final model, so the
+  # training start moves forward with time. Per task also possible: {classification: 4, regression: null}.
+  # `python main.py --train-years 4` overrides it for one run.
+  max_train_years: null                             # all years (expanding window), the current choice
+  #max_train_years: 6                                      # only the last 6 years train
+  #max_train_years: 4                                      # only the last 4 years train (tested: no gain)
+  #max_train_years: {classification: null, regression: 6} 
   n_jobs: 1                                         # -1 = all CPU cores
 
 # Metrics reported for every run, and the one that tuning maximises and runs are ranked by.
@@ -47,7 +55,10 @@ evaluation:
   classification:
     metrics: ["roc_auc", "average_precision", "f1", "accuracy"]
     selection_metric: "roc_auc"
-    threshold: "auto"                               # a number (e.g. 0.5), or "auto" = median of the per-fold F1-maximising thresholds
+    # A number (e.g. 0.5), or "auto" = median of the per-fold F1-maximising thresholds of this run.
+    # Frozen at 0.42 together with the model settings: the median of the per-fold best thresholds (0.39-0.46) in the
+    # nested-CV run of 15 Dec 2026. Set "auto" again when tuning is switched on (new settings need a new threshold).
+    threshold: auto #0.42
   regression:
     metrics: ["neg_root_mean_squared_error", "neg_mean_absolute_error", "r2"]
     selection_metric: "neg_root_mean_squared_error"
@@ -347,7 +358,7 @@ model:
   regression:
     type: "hist_gradient_boosting"
     log_target: false                                 # tested: true predicts near the median and under-predicts (RMSE 2,178 vs 1,947)
-    # Tuned values, as for classification (runs of 11-12 Dec 2026).
+    # Tuned values, as for classification (runs of 11-12 Dec 2026); HGB keeps its 28 Nov values (see below).
     params: {max_iter: 86, learning_rate: 0.085, max_leaf_nodes: 4, min_samples_leaf: 59, l2_regularization: 0.01, random_state: 42}
     # Other models' params, to swap in together with `type`:
     # ridge:                  {alpha: 1.0}           # not re-tuned with the current features (29 Nov run chose alpha 0.001)
@@ -385,8 +396,8 @@ feature_selection:
 
 tuning:
   enabled:                                          # per task (or one true/false for both)
-    classification: false 
-    regression: false                                # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
+    classification: true                           # off: settings frozen from the nested-CV run (model.classification.params)
+    regression: true                               # HGB: tuned 1,942-1,947 RMSE vs 1,925 untuned (tuning overfits)
   n_trials: 50                                      # 30 -> 50: the narrower ranges below are covered much better
   n_splits: 3                                       # purged time-series folds that score each candidate
   gap_days: 90
@@ -517,4 +528,3 @@ output:
   scoreboard: "results/runs.csv"                    # one row per run; delete it when the data, cleaning or folds change
   submission_path: "results/submission.csv"         # Kaggle file; <name>_spend.csv and <name>_full.csv are written beside it
   models_dir: "models"                              # fitted pipelines, so predicting never retrains
-  model_path: "models/model.joblib"  
