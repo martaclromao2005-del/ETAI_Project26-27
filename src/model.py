@@ -64,6 +64,7 @@ def _lightgbm(task, **params):
 def _catboost(task, **params):
     from catboost import CatBoostClassifier, CatBoostRegressor
     params.setdefault("verbose", 0)
+    params.setdefault("allow_writing_files", False)     # no catboost_info/ folder with training logs
     return (CatBoostClassifier if task == "classification" else CatBoostRegressor)(**params)
 
 

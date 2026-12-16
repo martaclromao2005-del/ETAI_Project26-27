@@ -574,8 +574,13 @@ _ENCODERS = {
 # feature columns only, never from the target, so they also run on data to predict. "iterative" is MICE with ONE
 # completed dataset; "random_forest" is the missForest idea (each column predicted from the others by a random forest).
 _NUMERIC_IMPUTERS = {
-    "median": lambda cfg, seed: SimpleImputer(strategy="median"),
-    "mean": lambda cfg, seed: SimpleImputer(strategy="mean"),
+    # keep_empty_features=True: if a column has no value at all in the rows the imputer is fitted on, it is filled
+    # with 0 instead of being dropped. This happens in the earliest tuning folds (a few days of 2015), where no
+    # customer has 2 earlier purchases yet, so overdue_ratio is empty. Keeping the column gives every fold the same
+    # columns and avoids sklearn's "Skipping features without any observed values" warning; the model ignores a
+    # constant column, so the scores do not change.
+    "median": lambda cfg, seed: SimpleImputer(strategy="median", keep_empty_features=True),
+    "mean": lambda cfg, seed: SimpleImputer(strategy="mean", keep_empty_features=True),
     "knn": lambda cfg, seed: KNNImputer(n_neighbors=cfg.get("knn_neighbors", 5)),
     "iterative": lambda cfg, seed: IterativeImputer(max_iter=cfg.get("max_iter", 10), random_state=seed),
     "random_forest": lambda cfg, seed: IterativeImputer(

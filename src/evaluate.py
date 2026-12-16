@@ -15,19 +15,48 @@ from sklearn.model_selection import StratifiedKFold, cross_validate
 from src.model import date_fit_params
 
 
+def _window(max_train_years) -> np.timedelta64:
+    return np.timedelta64(int(round(float(max_train_years) * 365.25)), "D")
+
+
+def recent_rows(dates, max_train_years=None) -> np.ndarray:
+    """
+    True for the rows inside the training window: purchases less than `max_train_years` older than the newest
+    one. None keeps every row (expanding window). Used for the refits, so the model that is saved learns from
+    the same window the cross-validation scored.
+    """
+    dates = pd.to_datetime(np.asarray(dates)).to_numpy()
+    if not max_train_years:
+        return np.ones(len(dates), dtype=bool)
+    return dates > dates.max() - _window(max_train_years)
+
+
+def train_window(cv_config: dict, task: str = None):
+    """`cv.max_train_years` from config.yaml: one value for both tasks, or {classification: .., regression: ..}."""
+    value = (cv_config or {}).get("max_train_years")
+    if isinstance(value, dict):
+        value = value.get(task)
+    return value or None
+
+
 class PurgedTimeSeriesSplit:
     """
-    Expanding-window CV with a purge gap, driven by purchase dates (passed as `groups`).
+    Time-series CV with a purge gap, driven by purchase dates (passed as `groups`).
 
     The rows are ordered by date and cut into `n_splits + 1` blocks of equal size. Fold i validates on block i
-    (i = 1..n_splits) and trains on every row dated at least `gap_days` BEFORE that block starts: a training
+    (i = 1..n_splits) and trains on the rows dated at least `gap_days` BEFORE that block starts: a training
     row's 90-day target window would otherwise reach into the validation period. The first block is only ever
     used for training, so the validation folds never cover the earliest rows (out-of-fold arrays need a mask).
+
+    `max_train_years` = None: expanding window, every earlier row trains. A number: sliding window, only the
+    last `max_train_years` before the gap train, so the training start moves forward with each fold. The
+    validation blocks are the same either way, so the scores stay comparable.
     """
 
-    def __init__(self, n_splits: int = 5, gap_days: int = 90):
+    def __init__(self, n_splits: int = 5, gap_days: int = 90, max_train_years=None):
         self.n_splits = n_splits
         self.gap_days = gap_days
+        self.max_train_years = max_train_years
 
     def get_n_splits(self, X=None, y=None, groups=None) -> int:
         return self.n_splits
@@ -46,7 +75,11 @@ class PurgedTimeSeriesSplit:
             in_val = dates >= start
             if i < self.n_splits:
                 in_val &= dates < sorted_dates[int(round(block * (i + 1)))]
-            train_idx = np.flatnonzero(dates <= start - gap)
+            train_end = start - gap
+            in_train = dates <= train_end
+            if self.max_train_years:
+                in_train &= dates > train_end - _window(self.max_train_years)
+            train_idx = np.flatnonzero(in_train)
             val_idx = np.flatnonzero(in_val)
             if len(train_idx) == 0 or len(val_idx) == 0:
                 raise ValueError(
@@ -55,14 +88,15 @@ class PurgedTimeSeriesSplit:
             yield train_idx, val_idx
 
 
-def build_cv_splitter(cv_config: dict):
+def build_cv_splitter(cv_config: dict, task: str = None):
     """
-    Splitter from config.yaml's `cv` section: "time_series" (default, needs `groups`=dates) or "stratified"
-    (shuffled stratified k-fold, classification only).
+    Splitter from config.yaml's `cv` section: "time_series" (default, needs `groups`=dates; expanding, or
+    sliding with `max_train_years`) or "stratified" (shuffled stratified k-fold, classification only).
     """
     kind = cv_config.get("type", "time_series")
     if kind == "time_series":
-        return PurgedTimeSeriesSplit(cv_config["n_splits"], cv_config.get("gap_days", 90))
+        return PurgedTimeSeriesSplit(cv_config["n_splits"], cv_config.get("gap_days", 90),
+                                     train_window(cv_config, task))
     if kind == "stratified":
         return StratifiedKFold(cv_config["n_splits"], shuffle=True, random_state=cv_config.get("random_state", 42))
     raise ValueError(f"Unknown cv type: {kind}. Options: time_series, stratified")

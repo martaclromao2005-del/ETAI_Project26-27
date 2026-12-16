@@ -8,3 +8,4 @@ results/
 ETAIvenv/
 models/
 predictions.csv
+catboost_info/
