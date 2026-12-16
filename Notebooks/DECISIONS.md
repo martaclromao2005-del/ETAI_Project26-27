@@ -1,14 +1,31 @@
 # Decisions
 
 What we decided at each step, the alternatives we tested and the evidence. Numbers come from the run reports in
-`results/` and the notebooks in `Notebooks/`. Every setting named here lives in `config.yaml`.
+`results/`, the scoreboard `results/runs.csv` and the notebooks in `Notebooks/` (`EDA.ipynb`,
+`feature_selection.ipynb`). Every setting named here lives in `config.yaml`.
 
 > DRAFT. Items marked **TODO** still need a decision or a check.
 
 ---
 
-## 1. Data cleaning
+## 1. Data exploration and cleaning
 
+### Main insights from the EDA (`Notebooks/EDA.ipynb`)
+- **Missing values carry information.** Most gaps in the history columns (`prior_mean_gap_days`,
+  `prior_*_purchase_value`, `days_since_previous_purchase`) belong to customers with too few earlier purchases:
+  603 of the 861 missing `days_since_previous_purchase` are first purchases. Rows with missing history return
+  less often, so these gaps are not dropped: they become structural zeros, engineered scores and missingness flags.
+- **First-time customers behave differently.** Only 33% of the 603 first purchases are followed by another purchase
+  within 90 days, against 58% for customers with earlier purchases (training file).
+- **Seasonality.** The repeat rate peaks in January, May and September and is lowest in March, July and
+  November. This led to the `purchase_month` feature.
+- **The spend target is very right-skewed,** with a long tail above €25,000. Isolation Forest and LOF flagged
+  only a small group of unusual rows, and the high spenders look like real, commercially important customers, so
+  rows are kept and only extreme values are capped inside the pipeline.
+- **The money columns are almost duplicates** (`Total a Pagar`, `Total Bruto`, `Total Liquido`, `Total Imp_`,
+  `Custo`: very high correlation and VIF), and the location columns all describe the same thing (Cramér's V).
+
+### Cleaning rules
 All cleaning rules are fixed rules: they learn nothing from the data. They are applied the same way to the
 training file and the Kaggle file (`prepare_dataset` in `src/preprocessing.py`).
 
@@ -16,68 +33,130 @@ training file and the Kaggle file (`prepare_dataset` in `src/preprocessing.py`).
 |---|---|---|
 | Rows that are almost empty (≥ 70% of columns missing; only the targets are filled) | Dropped, training file only | 65 rows |
 | Duplicate rows and repeated IDs | Checked and dropped if found | 0 found |
-| Placeholder values of 1e9 in `prior_mean_purchase_value` and `spend_365d` | Set to missing (upper limit 10 million) | EDA |
+| Placeholder values of 1e9 in `prior_mean_purchase_value` and `spend_365d` | Set to missing (upper limit 10 million) | 16 and 15 values |
 | Negative values in counts, gaps, spend and tenure | Set to missing | EDA |
 | Values that break a logical order: `spend_180d` ≤ `spend_365d`, `spend_365d` ≤ `prior_total_spend`, `prior_min` ≤ `prior_mean` ≤ `prior_max` | The wrong value is set to missing (1-cent tolerance for rounding) | `spend_365d` > total history: 39 rows in train, 7 in Kaggle |
 | Missing values that can be recalculated exactly | Recalculated: mean value = total ÷ count; mean gap and days since last purchase from tenure and count | Formulas in `repair_history_gaps` |
 | Values that cannot exist yet (no past purchase, so no mean, minimum or maximum) | Set to 0, not imputed | `fill_structural_gaps` |
-| Category labels with a repeated prefix ("Maybe Tomorrow Payment 7") | Kept only the code ("7") | 6 columns |
+| Category labels with a repeated prefix ("Maybe Tomorrow Payment 7") | Kept only the code ("7") | 6 columns (`payment_type`, `salesperson`, `transport_method`, `document_series`, `postal_area`, `commercial_region`) |
+| Numbers stored as text or float because of gaps | Converted to integers / dates | EDA |
+| Column names in two languages | Renamed to one English convention | `column_mapping` |
 | `random_noise` | Dropped: no relationship with either target | EDA, feature selection notebook |
-| Empty, identifier or almost-constant columns (`customer_type`, `company_name`, `address`, `warehouse`, `commercial_zone`, `country_or_region`) and repeated location columns | Dropped | > 95% one value, or redundant |
+| Empty, identifier or almost-constant columns (`customer_type`, `company_name`, `address`, `warehouse`, `commercial_zone`, `country_or_region`) and repeated location columns | Dropped | > 90% one value, or redundant |
 
 Rows are never removed from the Kaggle file: every row needs a prediction.
 
-**TODO:** add the 2–3 main EDA insights, with links to the cells in `Notebooks/EDA.ipynb`.
+---
+
+## 2. Preprocessing and feature engineering
+
+### Fixed-formula features (before the pipeline)
+They use only the row itself, so they cannot leak information between rows (`add_engineered_features`).
+
+| Feature | Formula | Why |
+|---|---|---|
+| `recency_score` | 90 / (90 + days since last purchase); 0 for a first purchase | Replaces the raw recency, which has no value for a first purchase. 90 days = 0.5 |
+| `purchase_rate` | 90 / (90 + mean gap between purchases); 0 with fewer than 2 purchases | Replaces `prior_mean_gap_days`, where a fill of 0 would mean "buys every day" |
+| `overdue_ratio` | days since last purchase ÷ usual gap | A customer late compared with their own rhythm returns less often |
+| `spend_per_year` | past spend ÷ years as a customer | Spend level independent of tenure (regression) |
+| `discount_rate`, `spend_per_detail` | discount ÷ total, total ÷ number of lines | Basket shape |
+| `purchase_month` | month of the purchase | Seasonality (EDA) |
+| `<col>_was_missing` | 1 when `days_since_previous_purchase`, `spend_365d` or `payment_type` was missing | Missingness is informative (EDA) |
+
+Switching the raw recency and gap columns to `recency_score` / `purchase_rate` raised ROC AUC from 0.7839 to
+0.7864 (regression unchanged). It replaced an earlier option that filled them with a "very long gap" of 3,650
+days (+0.0007, 2 of 5 folds).
+
+### Steps inside the pipeline
+Everything that learns from data is part of the scikit-learn pipeline (`build_preprocessor`), so it is fitted
+again on the training part of every fold and never sees validation rows.
+
+| Step | Choice | Why | Tested? |
+|---|---|---|---|
+| Extreme values | Winsorising at the 1st and 99th percentile of the training rows | Keeps every customer (high spenders are real) but limits the pull of a few extreme values | Chosen from the EDA, not compared |
+| Skewed money columns | `log1p` before scaling (`log_features`) | Shipping, discounts and purchase values are strongly right-skewed | Chosen from the EDA |
+| Scaling | `RobustScaler` (median and IQR) | Not pulled by outliers; matters for the linear models and the KNN imputer, not for trees | Not compared: all runs use it |
+| Numeric gaps | Median | Simple and robust | Alternatives implemented (mean, KNN, iterative, random-forest imputation) |
+| Spend columns' gaps | KNN imputation, 5 neighbours (`knn_features`) | A missing spend is filled from customers with similar purchase history | Chosen from the EDA |
+| Column with no value in a fold | Filled with 0 (`keep_empty_features`) | In the earliest tuning fold `overdue_ratio` is empty; every fold keeps the same columns | Scores unchanged |
+| Categorical gaps | Own category "missing" | Missingness is informative | — |
+| Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Not compared: all runs use it |
+
+### Feature selection
+Done in `Notebooks/feature_selection.ipynb`, on the development folds only, with the model fixed so that only the
+features change. Each candidate is compared with its reference on the same folds with the corrected paired
+t-test (Nadeau & Bengio, 2003).
+
+**Classification** (ROC AUC):
+
+| Step | Columns | ROC AUC | Folds better |
+|---|---|---|---|
+| Starting list | 32 | 0.7795 | – |
+| + engineered groups that helped alone (overdue ratio, frequency and monetary ratios, basket, month, day of week) | 44 | 0.7823 | 3/5 |
+| Location: `commercial_region` (about 30 levels) instead of `postal_area` (about 100) | 44 | 0.7827 | 4/5 |
+| − columns no better than a random-noise column in permutation importance | 26 | 0.7854 | – |
+| `recency_score` / `purchase_rate` instead of the raw columns | – | 0.7839 → 0.7864 | – |
+| − 6 engineered columns with no effect or no clear meaning (final list) | 33 | 0.7866 → 0.7877 | 5/5 |
+
+**Regression** (RMSE, lower is better):
+
+| Step | Columns | RMSE | Folds better |
+|---|---|---|---|
+| Starting list | 32 | 2,187 | – |
+| + groups that lowered RMSE alone (basket, month, day of week, `spend_per_year`) | 40 | 2,066 | 5/5 |
+| − columns no better than the noise column | 17 | 1,939 | 5/5 |
+| − the three categorical columns (leave-one-group-out) | 14 | 1,955 → 1,927 | 4/5 (p = 0.38) |
+
+- `purchase_month` alone lowered RMSE by 74 and `spend_per_year` by 57 (5 of 5 folds each).
+- No location column helped regression.
+- With about 2,800 returning customers and a very noisy target, fewer columns fit less noise, so the two tasks
+  use different lists (`preprocessing.features.classification` / `.regression`).
+
+An automatic selector (`VoteSelector`: keeps the features chosen by at least 2 of a random forest, gradient
+boosting and an L1 model) is implemented inside the pipeline and can be switched on per task
+(`feature_selection.enabled`). It is off: the lists above were already chosen feature by feature with paired
+tests, and the selector runs on top of them.
 
 ---
 
-## 2. How we assess models
+## 3. How we assess models
 
 **Locked test set.** The latest 15% of the labelled rows (by date) are set aside and used once, at the end of
 each run. They are never used to fit, tune or choose anything. Rows less than 90 days before that period are
 removed, because their 90-day answer window would overlap it.
 Result: 5,312 development rows and 988 locked rows for classification; 2,799 and 506 for regression.
 
-**Cross-validation on the development rows.** We use 5 folds in time order: each fold trains on the past and
-validates on the next period, with an expanding training window. Rows are only used for training if their
-90-day answer window ends before the validation period starts (the 90-day gap).
+**Cross-validation on the development rows.** We use 5 folds in time order (`PurgedTimeSeriesSplit`): each fold
+trains on the past and validates on the next period, with an expanding training window. Rows are only used for
+training if their 90-day answer window ends before the validation period starts (the 90-day purge).
 Why not random K-fold: the Kaggle rows are strictly later than the training rows, and one customer appears in
 many rows. Random folds would let the model learn from a customer's future purchases.
-
-**Preprocessing inside the folds.** Everything that learns from data (capping extremes, scaling, imputation,
-target encoding) is part of the model pipeline. It is fitted again on the training part of every fold, so
-validation rows never influence it.
 
 **Baselines.** Every run reports a floor to beat:
 - classification: AUC 0.50, and F1 0.711 when everyone is predicted to return;
 - regression: RMSE 2,557 when every customer is predicted the training mean.
 
+**Comparing two options.** Differences are read per fold, and with the corrected paired t-test, because the
+folds vary much more than most differences between options (AUC 0.74–0.82 between folds).
+
 ---
 
-## 3. Classification: will the customer return within 90 days?
+## 4. Classification: will the customer return within 90 days?
 
-### Metrics  SEE THIS TEXT
-- **ROC AUC** is used to choose models and settings. It does not depend on the decision threshold.
-- **F1** is reported because Kaggle scores it.
-- **Decision threshold.** We use 0.42 instead of 0.5. For each CV fold we find the threshold with the best F1,
-  then take the median of the 5 values. The values per fold were 0.30, 0.43, 0.42, 0.46, 0.42, so the choice is
-  stable. F1 went from 0.741 to 0.753 in CV and from 0.774 to 0.782 on the locked test.
-  The CV F1 is slightly optimistic, because the same folds chose the threshold. The locked-test F1 is not.
-
-### Features (33 columns)
-Chosen in `Notebooks/feature_selection.ipynb`: feature groups were added one at a time, then each feature was
-checked with permutation importance against a pure-noise column. Features no better than noise were dropped.
-Main engineered features:
-- `recency_score` = 90 / (90 + days since last purchase), 0 for a first purchase;
-- `purchase_rate` = 90 / (90 + mean gap between purchases), 0 with fewer than 2 past purchases;
-- `overdue_ratio` = days since last purchase ÷ the customer's usual gap;
-- `discount_rate`, `purchase_month`.
-
-These replace the raw recency and gap columns, which have no value for customers without history.
-Removing 6 weaker engineered features raised AUC from 0.7866 to 0.7877 (better in 5 of 5 folds).
-An automatic selector (`VoteSelector`) is implemented but off: the selection by hand gave better results.
-
-**TODO:** confirm the final AUC numbers of the feature selection notebook.
+### Metrics and decision threshold
+- **ROC AUC** is used to choose models and settings. It measures how well the model ranks returners above
+  non-returners and does not depend on the threshold, so it is stable across folds.
+- **F1** is reported because Kaggle scores it, together with average precision and accuracy.
+- **Decision threshold: 0.42.** F1 rewards catching returners, and about 55–60% of customers return, so the best
+  cut is below 0.5. In the nested-CV run of the final model, the F1-best threshold of each fold was 0.46, 0.43,
+  0.39, 0.42 and 0.41; we use their median.
+  - F1 out-of-fold: 0.741 at 0.5, **0.753 at 0.42**.
+  - Honest F1, with each fold's threshold chosen on the other four folds: **0.753**, so choosing the threshold on
+    the same folds does not inflate F1.
+  - Locked test: 0.767 at 0.5, **0.795 at 0.42**.
+- The threshold is frozen in `config.yaml` together with the model settings. With tuning off, recomputing it
+  (`threshold: "auto"`) would use out-of-fold predictions of settings already chosen on those folds, which gave
+  0.46 and a lower locked-test F1 (0.778).
 
 ### Models compared
 
@@ -138,16 +217,17 @@ same as its validation score, so it is the safer choice for the later Kaggle per
 ### Tuning
 Optuna, 50 trials, scored on 3 inner time-ordered folds. It runs inside each outer fold (nested CV), so the
 reported score is never measured on rows that chose the settings.
-Search ranges were narrowed after a first round with wide ranges: every model preferred small, regularised
-settings, and the ones that chose large trees overfit. For example, random forest regression with depth 30 had
-a train–validation gap of +952 RMSE. A leaf needs at least about 20 rows, so it is never built on one customer's
-purchases. Ranges whose best value sat on an edge were widened instead.
+Search ranges were narrowed after a first round with wide ranges (28–29 Nov): every model preferred small,
+regularised settings, and the ones that chose large trees overfit. For example, random forest regression with
+depth 30 had a train–validation gap of +952 RMSE. A leaf needs at least about 20 rows, so it is never built on one
+customer's purchases. Ranges whose best value sat on an edge were widened instead.
 For the final run, the settings Optuna chose are written into `config.yaml` and tuning is switched off, so the
-run is fast and reproducible. Every model's tuned settings are kept there, ready to swap in.
+run is fast and reproducible. Every model's tuned settings are kept there, ready to swap in; setting
+`tuning.enabled` to true repeats the search.
 
 ---
 
-## 4. Regression: how much will a returning customer spend?
+## 5. Regression: how much will a returning customer spend?
 
 ### Approach
 - **Trained only on customers who returned** and have a recorded spend. The spend is defined only for them, and
@@ -155,15 +235,9 @@ run is fast and reproducible. Every model's tuned settings are kept there, ready
   excluded.
 - **Coherence with the classifier.** The spend is predicted for every row, but reported only for rows the
   classifier predicts will return. Negative predictions are set to 0. The full prediction file also gives
-  `expected_spend` = probability of returning × predicted spend.
-- **Target in euros, not log.** Predicting log(spend) came out close to the median and too low: RMSE 2,178 vs
-  1,947.
-
-### Features (14 columns)
-With only about 2,800 returning customers and a very noisy target, fewer columns gave better results: RMSE
-1,939 vs 2,187 with the older list of 32 columns. Removing the three categorical columns improved it to 1,927
-(better in 4 of 5 folds). Main features: `spend_per_year`, `purchase_month` (seasonality), `spend_90d`, and
-past purchase values.
+  `spend_if_returns` for every row and `expected_spend` = probability of returning × predicted spend.
+- **Target in euros, not log.** Predicting log(spend) and converting back gives roughly the median, which
+  under-predicts the large spenders: RMSE 2,178 vs 1,947.
 
 ### Models compared
 
@@ -199,13 +273,30 @@ max_leaf_nodes 4, min_samples_leaf 59, l2_regularization 0.01`), from the 28 Nov
 slightly optimistic, because those settings were chosen on the same folds; the honest estimate of the tuning
 procedure is the nested 1,947. Locked test (506 returning customers): RMSE 2,317, MAE 1,193, R² 0.46.
 
-### Tested and not adopted
-- **Weighting recent purchases more:** RMSE 1,941–1,967 vs 1,925 without. The option is in the config, off.
-- **Correcting the mean bias of the predictions:** gain below 1%.
+---
+
+## 6. Tested and not adopted
+
+Every option below is still in the code and can be switched on in `config.yaml`, so each test can be repeated.
+
+| Test | Task | Result | Decision |
+|---|---|---|---|
+| Log-transformed spend target (`log_target`) | Regression | RMSE 2,178 vs 1,947: converting back from the log gives roughly the median and under-predicts large spenders | Off |
+| Recency weights: recent purchases count more, weight halves every 4 / 2 / 1 years (`recency_weights`) | Regression | RMSE 1,941 / 1,943 / 1,967 vs 1,925 without | Off |
+| Sliding training window: train only on the last 4 or 6 years, in the folds and in the final model (`cv.max_train_years`, 15 Dec) | Classification | Nested ROC AUC 0.785 (4 y) / 0.785 (6 y) vs 0.786 (all years); honest F1 0.747 / 0.751 vs 0.753; train–val gap +0.029 / +0.023 vs +0.013; locked test F1 0.784 / 0.789 vs 0.795 | All years |
+| Same | Regression | Fixed settings: RMSE 1,958 (4 y) / 1,928 (6 y) vs 1,925 (all years). Tuned (nested): 1,988 / 1,936 vs 1,947. Locked test RMSE 2,255 (4 y) was lower, but the locked test is not used to choose | All years |
+| Re-tuning the regression model (11 and 15 Dec) | Regression | Nested RMSE 1,947 vs 1,925 with the fixed settings; tuning was about 200 RMSE optimistic on its inner folds for every model | Fixed settings |
+| Correcting the mean bias of the spend predictions | Regression | Gain below 1% | Not used |
+| "Very long gap" fill (3,650 days) for customers without history | Classification | +0.0007 ROC AUC, 2 of 5 folds | Replaced by `recency_score` / `purchase_rate` |
+| `postal_area`, `island`, domestic flag or no location | Classification | All below `commercial_region` | `commercial_region` |
+| Any location column | Regression | None lowered RMSE | No location |
+| `is_first_purchase`, `has_shipping`, `has_discount`, `margin_rate`, `purchases_per_year`, ratio columns, `purchase_dayofweek` | Classification | No gain (identical score, or no better than noise); removing the 6 engineered ones raised ROC AUC 0.7866 → 0.7877 | Dropped |
+| Categorical columns (`payment_type`, `transport_method`, `document_series`) | Regression | RMSE 1,955 with them, 1,927 without (4 of 5 folds) | Dropped |
+| Automatic feature selection (`VoteSelector`) | Both | Implemented and tunable (`select__min_votes`) | Off; selection done in the notebook |
 
 ---
 
-## 5. Best and final models
+## 7. Best and final models
 
 ### The three best models per task (cross-validation)
 
@@ -225,18 +316,23 @@ procedure is the nested 1,947. Locked test (506 returning customers): RMSE 2,317
 | Model | CatBoost | HistGradientBoosting |
 | Settings (`config.yaml`) | `iterations 122, learning_rate 0.0196, depth 4, l2_leaf_reg 7.39` | `max_iter 86, learning_rate 0.085, max_leaf_nodes 4, min_samples_leaf 59, l2_regularization 0.01` |
 | Where the settings come from | Nested-CV tuning, 12 Dec 2026 | Tuning run of 28 Nov 2026 |
-| Decision threshold | 0.42 | – |
+| Decision threshold | 0.42 (frozen) | – |
+| Training window | All years | All years |
 | Honest CV estimate | ROC AUC 0.786, F1 0.753 | RMSE 1,947 (nested); 1,925 with the fixed settings |
 | Train–validation gap | +0.013 | +538 |
 | Locked test | ROC AUC 0.816, F1 0.795 | RMSE 2,317, MAE 1,193, R² 0.463 |
 | Why | Tied with random forest on ROC AUC; best F1, much smaller gap and model | Best on RMSE, MAE and R²; tuning did not beat these settings |
 
-The settings are frozen in `config.yaml` and tuning is off in the final run, so `python main.py` is fast and
-reproducible. Setting `tuning.enabled` to true repeats the search.
+The settings and the threshold are frozen in `config.yaml` and tuning is off in the final run, so
+`python main.py` is fast and reproducible. After the run, both models are refit on every labelled row, the
+locked rows included.
+
+**TODO:** add the Kaggle score of the final submission (the earlier submission at threshold 0.42 scored F1 0.806
+on the public leaderboard).
 
 ---
 
-## 6. Overfitting
+## 8. Overfitting
 
 Every run report measures overfitting in three ways:
 - the **train–validation gap** per fold: the score on the rows the model trained on, minus the score on the next
@@ -292,12 +388,16 @@ The tuning itself did not overfit: its inner-fold score (0.756) was lower than t
   about 190–290 RMSE more optimistic than the outer folds for every model, and tuned HGB (1,947) did not beat the
   fixed settings (1,925).
 - **Fewer features for regression:** 14 instead of 32, so there is less noise to fit.
+- **Shorter training windows were rejected** partly because they raised the gap (classification +0.013 → +0.029
+  with 4 years).
 
 ---
 
-## 7. Deployment
+## 9. Deployment
 
-- `python main.py` trains both models from the raw data, assesses them and saves them in `models/`.
+- `python main.py` trains both models from the raw data, assesses them and saves them in `models/`
+  (`classifier.joblib`, `regressor.joblib`, `threshold.json`). `--task classification|regression|both` trains
+  only one task and reuses the other's saved model; `--train-years N` overrides the training window.
 - `python predict.py batch …` writes the Kaggle file and the spend file without retraining.
 - `python predict.py single …` is the client interface: for one new purchase, it returns the probability of
   returning, the decision and the expected spend.
@@ -307,7 +407,7 @@ who has no history but is known in `clientes.csv`, and with a returning customer
 
 ---
 
-## 8. Explainability
+## 10. Explainability
 
 We used three methods to understand the models' predictions:
 - **Permutation importance:** measures how much performance drops when a feature is shuffled across the 5 time-series CV folds.
@@ -330,6 +430,7 @@ We used three methods to understand the models' predictions:
 **Conclusion.** Purchase frequency is especially important for predicting repeat purchases, while historical spending drives predicted future spending. These explanations can help the commercial team understand and prioritize customers.
 
 Plots and rankings are saved in `results/shap/`.
+
 ---
 
 ## Known limitations
@@ -338,5 +439,12 @@ Plots and rankings are saved in `results/shap/`.
   its CV RMSE (1,925) is slightly optimistic; the nested estimate is 1,947.
 - The classifier is much weaker for first purchases (out-of-fold AUC 0.58 on 332 rows) than for returning
   customers (0.78): most features describe purchase history, which a first-time customer does not have.
+- In the earliest outer fold, tuning's first inner fold trains on only 45 rows (3 days of July 2015), so the
+  tuning inside that fold is noisier. The final settings come from tuning on all development rows, where every
+  inner fold has at least 1,126 rows. A larger first training block would remove this, at the cost of smaller
+  validation blocks.
+- LightGBM's `subsample` was in its search space but has no effect without `subsample_freq`, so its row sampling
+  was not really tuned.
+- The encoder (target) and scaler (robust) were chosen by reasoning, not compared in runs.
 - Results vary noticeably between folds (AUC std 0.03, RMSE std about 240), so differences below that are not
   meaningful.
