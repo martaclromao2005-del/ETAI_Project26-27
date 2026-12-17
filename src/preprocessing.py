@@ -19,6 +19,7 @@ import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.experimental import enable_iterative_imputer  
 from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
@@ -274,86 +275,75 @@ def safe_ratio(numerator: pd.Series, denominator: pd.Series, eps: float) -> pd.S
 
 def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataFrame:
     """
-    Returns a copy of `df` with the extra columns below. Each value is a fixed formula on the SAME row, so nothing is
+    Returns a copy of `df` with the engineered features. Each value is a fixed formula on the SAME row, so nothing is
     learned from the data (no mean, no quantile, no target) and everything is known at purchase time.
 
     Date parts            purchase_month, purchase_dayofweek (no year: test dates are later than any training date)
     Customer              is_first_purchase (used only to split the performance report, not as a feature)
     Current basket        discount_rate, margin_rate, spend_per_detail, has_shipping, has_discount
-    Rhythm                overdue_ratio (days since last purchase / usual gap: > 1 = "late"), purchases_per_year,
-                          spend_per_year
-    Recency / frequency   recency_score, purchase_rate: 0-1 scores, 0 = no history (see below)
-    Momentum              spend_ratio_90_365, count_ratio_90_365 (recent share of the last year's activity)
+    Customer value        value_per_invoice, avg_spend_per_purchase, spend_volatility
+    Rhythm / frequency    overdue_ratio (> 1 = "late"),spend_per_year, purchase_frequency
+    Recency scores        recency_score, purchase_rate: 0-1 scores, 0 = no history
+    Momentum              spend_ratio_90_365  (recent share of the last year's activity)
     Basket vs. habit      current_vs_prior_mean (this invoice / the customer's usual one)
 
-    Not every column here is a model feature: config.yaml (preprocessing.features.<task>) picks them. The ones left
-    out are still built so the feature selection notebook can test them.
+    Not every column here is a model feature: config.yaml (preprocessing.features.<task>) picks them.
     """
     # Threshold below which a denominator counts as zero (see safe_ratio)
     eps = features_config.get("min_denominator", 1e-9)
     out = df.copy()
     date = out["purchase_date"]
 
-    # ---Date parts---
-    # seasonality (month, weekday). No year: test dates are later than any in train,
-    # and month/weekday repeat every year, so they carry over to unseen periods while a year would not. 
-    parts = features_config.get("date_parts", [])  # which parts to build is chosen in config.yaml
+    # --- Date parts (which ones are built is chosen in config.yaml) ---
+    parts = features_config.get("date_parts", [])
     if "month" in parts:
-        out["purchase_month"] = date.dt.month           # Pandas attribute that returns 1-12
+        out["purchase_month"] = date.dt.month           # 1-12
     if "dayofweek" in parts:
-        out["purchase_dayofweek"] = date.dt.dayofweek   # Pandas attribute that returns 0 = Monday ... 6 = Sunday
+        out["purchase_dayofweek"] = date.dt.dayofweek   # 0 = Monday ... 6 = Sunday
 
     # --- Customer ---
-    # 1 if there is no purchase history, else 0. A missing count compares as False, so it becomes 0.
-    out["is_first_purchase"] = (out["prior_purchase_count"] == 0).astype(int)
+    first = out["prior_purchase_count"] == 0            # no purchase history
+    out["is_first_purchase"] = first.astype(int)
 
-    # --- Current basket: yes/no flags whether the invoice has shipping or any discoun ---
+    # --- Current basket: flags and rates ---
+    discounts = out["line_discount"] + out["global_discount"]
     out["has_shipping"] = (out["shipping_cost"] > 0).astype(int)
-    discounts = out["line_discount"] + out["global_discount"]   # total discount = per-line + global
     out["has_discount"] = (discounts > 0).astype(int)
+    out["discount_rate"] = safe_ratio(discounts, out["gross_total"], eps)
+    out["margin_rate"] = safe_ratio(out["net_total"] - out["cost"], out["net_total"], eps)
+    out["spend_per_detail"] = safe_ratio(out["total_amount_due"], out["detail_count"], eps)
 
-    # --- Current basket: rates. Dividing by a size makes invoices of different sizes comparable.
-    # `safe_ratio` returns NaN instead of inf when the denominator is ~0 (the imputer fills it later). ---
-    out["discount_rate"] = safe_ratio(discounts, out["gross_total"], eps)                      # share of the gross taken off
-    out["margin_rate"] = safe_ratio(out["net_total"] - out["cost"], out["net_total"], eps)     # (net - cost) / net
-    out["spend_per_detail"] = safe_ratio(out["total_amount_due"], out["detail_count"], eps)    # average value per line
+    # --- Customer value ---
+    # Past total spend per invoice of the CURRENT purchase
+    out["value_per_invoice"] = safe_ratio(out["prior_total_spend"], out["invoice_count_current_purchase"], eps)
+    # Average past purchase value; 0 for a first purchase
+    out["avg_spend_per_purchase"] = safe_ratio(out["prior_total_spend"], out["prior_purchase_count"], eps)
+    out.loc[first, "avg_spend_per_purchase"] = 0.0
+    # Coefficient of variation of past purchases; needs at least 2 of them
+    out["spend_volatility"] = safe_ratio(out["prior_std_purchase_value"], out["prior_mean_purchase_value"], eps)
+    out.loc[out["prior_purchase_count"] <= 1, "spend_volatility"] = 0.0
 
-
-    # --- Rhythm: is this customer buying earlier or later than usual? ---
-    # > 1 means more days have passed than their usual gap between purchases ("late")
+    # --- Rhythm and frequency ---
     out["overdue_ratio"] = safe_ratio(out["days_since_previous_purchase"], out["prior_mean_gap_days"], eps)
-    # Purchases per year of being a customer (tenure is in days, so divide by 365 to get years)
-    out["purchases_per_year"] = safe_ratio(out["prior_purchase_count"], out["customer_tenure_days"] / 365.0, eps)
-    # Past spend per year of being a customer. A first purchase has spent nothing before, so its rate is 0
-    # (its tenure is 0, so the division alone would give NaN and the imputer would invent a value).
-    out["spend_per_year"] = safe_ratio(out["prior_total_spend"], out["customer_tenure_days"] / 365.0, eps)
-    out.loc[out["prior_purchase_count"] == 0, "spend_per_year"] = 0.0
+    tenure_years = out["customer_tenure_days"] / 365.0
+    out["spend_per_year"] = safe_ratio(out["prior_total_spend"], tenure_years, eps)
+    out.loc[first, "spend_per_year"] = 0.0
+    out["purchase_frequency"] = safe_ratio(out["prior_purchase_count"], out["customer_tenure_days"], eps)
+    out.loc[first, "purchase_frequency"] = 0.0          # purchases per day
 
-    # --- Recency / frequency as scores from 0 to 1 (used instead of the raw day counts) ---
-    # "Days since" has no value for a customer without history: it would be "infinitely long ago". Turned around,
-    # infinitely long ago is simply 0, so no placeholder (median, 0 or 3650) is needed:
-    #   score = scale / (scale + days)      scale = 90 (the target window): 0 days -> 1, 90 days -> 0.5, never -> 0
-    # Examples: bought 30 days ago -> 0.75; 1 year ago -> 0.20; first purchase -> 0.
-    # The values stay between 0 and 1, so linear models and distance-based steps are not distorted by huge values.
+    # --- Recency scores: scale / (scale + days). 0 days -> 1, `scale` days -> 0.5, never -> 0 ---
     scale = features_config.get("score_scale_days", 90)
     out["recency_score"] = scale / (scale + out["days_since_previous_purchase"])
-    out.loc[out["prior_purchase_count"] == 0, "recency_score"] = 0.0            # never bought before
+    out.loc[first, "recency_score"] = 0.0
     out["purchase_rate"] = scale / (scale + out["prior_mean_gap_days"])
-    out.loc[out["prior_purchase_count"] <= 1, "purchase_rate"] = 0.0            # no gap between purchases seen yet
-    # A customer WITH history whose value was lost (and could not be repaired) keeps NaN: that is a real
-    # missing value, and the Pipeline's imputer fills it.
+    out.loc[out["prior_purchase_count"] <= 1, "purchase_rate"] = 0.0   # no gap seen yet
 
-    # --- Momentum: how much of the last year's activity happened in the last 90 days? ---
+    # --- Momentum ---
     out["spend_ratio_90_365"] = safe_ratio(out["spend_90d"], out["spend_365d"], eps)
-    out["count_ratio_90_365"] = safe_ratio(out["purchase_count_90d"], out["purchase_count_365d"], eps)
 
-    # --- Basket vs. habit: > 1 means this invoice is bigger than the customer's usual one ---
+    # --- Basket vs. habit ---
     out["current_vs_prior_mean"] = safe_ratio(out["total_amount_due"], out["prior_mean_purchase_value"], eps)
     return out
-
-
-###########################################################################################
-
 
 
 def add_missingness_indicators(df: pd.DataFrame, indicator_sources: list) -> pd.DataFrame:
