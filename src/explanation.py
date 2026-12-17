@@ -3,15 +3,12 @@ Explanations of a fitted pipeline: which features drive it overall (permutation 
 SHAP, `explain_global`) and why one person got their probability (SHAP and LIME, `explain_rows`).
 
 Permutation importance and LIME work on the original columns (they call the whole pipeline);
-SHAP works on the features as the model receives them, after preprocessing, the anomaly score
-and feature selection. With target encoding, every original column is still one feature.
+SHAP works on the features as the model receives them, after preprocessing (and feature
+selection, when it is switched on). With target encoding, every original column is still one feature.
 """
 import os
-from turtle import right
-from xml.parsers.expat import model
 
 import matplotlib
-from xgboost import config
 matplotlib.use("Agg")                                   # saves figures without opening windows
 import matplotlib.pyplot as plt
 import numpy as np
@@ -307,88 +304,58 @@ def explain_rows(pipeline, X, rows: pd.DataFrame, config: dict, out_dir: str,
     return report + f"\nPlots: {out_dir}\n"
 
 
-if __name__ == "__main__":
+def run_explanations(config: dict) -> None:
+    """
+    Global and individual explanations of both saved models (models_dir, written by main.py), computed on the
+    development rows; the locked test set stays out. Settings come from the `explain` section of config.yaml.
+    Reading the saved models is all this does to them: permutation importance refits copies on the CV folds, so
+    no saved model, score or prediction changes. Plots and rankings go to explain.output_dir.
+    """
+    data_cfg, explain_cfg = config["data"], config["explain"]
+    models_dir = config.get("output", {}).get("models_dir", "models")
+    out_root = explain_cfg.get("output_dir", "results/shap")
+    seed, n_local = explain_cfg.get("random_state"), explain_cfg.get("local_sample", 200)
 
-    with open("config.yaml", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
+    clf_pipe = joblib.load(os.path.join(models_dir, "classifier.joblib"))
+    reg_pipe = joblib.load(os.path.join(models_dir, "regressor.joblib"))
 
-    config["explain"] = {
-        "n_rows": 300,
-        "n_background": 100,
-        "n_repeats": 5,
-        "random_state": 42,
-        "lime_num_features": 5
-    }
-
-    data_cfg = config["data"]
-
-    # Load fitted models
-    clf_pipe = joblib.load("models/classifier.joblib")
-    reg_pipe = joblib.load("models/regressor.joblib")
-
-    # Prepare data
-    train = pd.read_csv(data_cfg["train_path"])
-    clients = pd.read_csv(data_cfg["clients_path"])
-
-    df = prepare_dataset(train, clients, config, training=True)
+    # Same cleaning and the same development / locked split as main.py
+    df = prepare_dataset(pd.read_csv(data_cfg["train_path"]), pd.read_csv(data_cfg["clients_path"]),
+                         config, training=True)
     X, y, extras = split_features_target(df, data_cfg)
-
-    # Development and locked test split
-    X_dev, X_lock, y_dev, y_lock, extras_dev, extras_lock = split_trainval_test(
-        X, y, extras,
-        data_cfg["date_column"],
-        config["test_set"]["size"],
-        config["test_set"]["buffer_days"]
-    )
-
+    X_dev, _, y_dev, _, extras_dev, _ = split_trainval_test(
+        X, y, extras, data_cfg["date_column"], config["test_set"]["size"], config["test_set"]["buffer_days"])
     reg_mask = regression_mask(y_dev, data_cfg)
-    cv = build_cv_splitter(config["cv"], task="classification")
 
-    # Classification - global explanations
+    # Classification: global, then the two customers with the lowest and highest probability in a sample
     print("\nCLASSIFICATION", flush=True)
-
-    print(explain_global(
-        clf_pipe, X_dev, y_dev[data_cfg["target_clf"]],
-        cv, config, "results/shap/classification",
-        extras_dev[data_cfg["date_column"]],
-        task="classification"
-    ), flush=True)
-
-    # Classification - local explanations
-    sample = X_dev.sample(min(200, len(X_dev)), random_state=42)
+    print(explain_global(clf_pipe, X_dev, y_dev[data_cfg["target_clf"]],
+                         build_cv_splitter(config["cv"], task="classification"), config,
+                         os.path.join(out_root, "classification"), extras_dev[data_cfg["date_column"]],
+                         task="classification"), flush=True)
+    sample = X_dev.sample(min(n_local, len(X_dev)), random_state=seed)
     probs = clf_pipe.predict_proba(sample)[:, 1]
     rows = sample.iloc[[int(np.argmin(probs)), int(np.argmax(probs))]]
+    print(explain_rows(clf_pipe, X_dev, rows, config, os.path.join(out_root, "classification", "local"),
+                       task="classification"), flush=True)
 
-    print(explain_rows(
-        clf_pipe, X_dev, rows, config,
-        "results/shap/classification/local",
-        task="classification"
-    ), flush=True)
-
-    # Regression - development data
+    # Regression: only the customers who returned (the rows the spend model learns from)
     X_reg = X_dev.loc[reg_mask]
     y_reg = y_dev.loc[reg_mask, data_cfg["target_reg"]]
     dates_reg = extras_dev.loc[reg_mask, data_cfg["date_column"]]
-
-    # Regression - global explanations
     print("\nREGRESSION", flush=True)
-
-    print(explain_global(
-        reg_pipe, X_reg, y_reg,
-        build_cv_splitter(config["cv"], task="regression"), config, "results/shap/regression",
-        dates_reg,
-        task="regression"
-    ), flush=True)
-
-    # Regression - local explanations
-    sample = X_reg.sample(min(200, len(X_reg)), random_state=42)
+    print(explain_global(reg_pipe, X_reg, y_reg, build_cv_splitter(config["cv"], task="regression"), config,
+                         os.path.join(out_root, "regression"), dates_reg, task="regression"), flush=True)
+    sample = X_reg.sample(min(n_local, len(X_reg)), random_state=seed)
     preds = reg_pipe.predict(sample)
     rows = sample.iloc[[int(np.argmin(preds)), int(np.argmax(preds))]]
+    print(explain_rows(reg_pipe, X_reg, rows, config, os.path.join(out_root, "regression", "local"),
+                       task="regression"), flush=True)
 
-    print(explain_rows(
-        reg_pipe, X_reg, rows, config,
-        "results/shap/regression/local",
-        task="regression"
-    ), flush=True)
+    print(f"\nAll explanations saved to {out_root}/")
 
-    print("\nAll explanations saved to results/shap/")
+
+if __name__ == "__main__":
+    # `python -m src.explanation` (from the project root): explains the saved models without retraining them
+    with open("config.yaml", encoding="utf-8") as f:
+        run_explanations(yaml.safe_load(f))
