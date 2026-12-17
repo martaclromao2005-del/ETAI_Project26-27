@@ -12,6 +12,7 @@ on the customers who return):
    -> out-of-fold reports -> refit on the development rows -> one assessment on the locked test set
    -> scoreboard + full report -> final refit on all labelled rows
 -> save the fitted pipelines -> predict the Kaggle test file and write the submission files
+-> [if explain.enabled: explanations of the saved models (SHAP, LIME, permutation importance) in results/shap/]
 """
 import argparse
 import json
@@ -359,6 +360,13 @@ def main():
         data_config=data_cfg, threshold=threshold)
     print(f"\nSaved Kaggle submission to {out_cfg.get('submission_path', 'results/submission.csv')} "
           f"({len(preds)} rows, {int(preds[target_clf].sum())} predicted to return)")
+
+    # 5. Explanations of the saved models (SHAP, LIME, permutation importance). They only read the models, so they
+    #    change no result; `explain.enabled: false` in config.yaml skips them.
+    if (config.get("explain") or {}).get("enabled", False):
+        from src.explanation import run_explanations       # imported here: shap/lime load only when needed
+        print("\nExplanations (permutation importance, SHAP, LIME) ...", flush=True)
+        run_explanations(config)
 
 
 if __name__ == "__main__":

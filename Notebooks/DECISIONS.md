@@ -129,7 +129,7 @@ t-test (Nadeau & Bengio, 2003).
 |---|---|---|---|
 | Starting list | 32 | 0.7795 | – |
 | + engineered groups that helped alone (overdue ratio, frequency and monetary ratios, basket, month, day of week) | 44 | 0.7823 | 3/5 |
-| Location: `commercial_region` (about 30 levels) instead of `postal_area` (about 100) | 44 | 0.7827 | 4/5 |
+| Location: `commercial_region` (about 30 levels) instead of `postal_area` (about 190) | 44 | 0.7827 | 4/5 |
 | − columns no better than a random-noise column in permutation importance | 26 | 0.7854 | – |
 | `recency_score` / `purchase_rate` instead of the raw columns | – | 0.7839 → 0.7864 | – |
 | − 6 engineered columns with no effect or no clear meaning (final list) | 33 | 0.7866 → 0.7877 | 5/5 |

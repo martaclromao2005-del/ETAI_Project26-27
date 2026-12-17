@@ -13,3 +13,7 @@ shap==0.54.1
 lime==0.2.0.1
 matplotlib==3.11.2
 pillow==13.0.0
+# Notebooks only (EDA, feature engineering, feature selection)
+seaborn==0.13.2
+statsmodels==0.15.0
+ipykernel==7.4.0
