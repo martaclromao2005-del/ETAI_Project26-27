@@ -37,12 +37,13 @@ training file and the Kaggle file (`prepare_dataset` in `src/preprocessing.py`).
 | Negative values in counts, gaps, spend and tenure | Set to missing | EDA |
 | Values that break a logical order: `spend_180d` ≤ `spend_365d`, `spend_365d` ≤ `prior_total_spend`, `prior_min` ≤ `prior_mean` ≤ `prior_max` | The wrong value is set to missing (1-cent tolerance for rounding) | `spend_365d` > total history: 39 rows in train, 7 in Kaggle |
 | Missing values that can be recalculated exactly | Recalculated: mean value = total ÷ count; mean gap and days since last purchase from tenure and count | Formulas in `repair_history_gaps` |
-| Values that cannot exist yet (no past purchase, so no mean, minimum or maximum) | Set to 0, not imputed | `fill_structural_gaps` |
+| Values that cannot exist yet: mean, minimum and maximum purchase value with no past purchase; std of purchase value with ≤ 1 past purchase; std of the gap between purchases with ≤ 2 (fewer than two gaps) | Set to 0, not imputed: a median would invent a history the customer does not have. `prior_mean_gap_days` is deliberately not filled (0 would mean "buys every day"); `purchase_rate` replaces it (section 2) | `fill_structural_gaps`, `diagnostics.structural_zero_fill` |
 | Category labels with a repeated prefix ("Maybe Tomorrow Payment 7") | Kept only the code ("7") | 6 columns (`payment_type`, `salesperson`, `transport_method`, `document_series`, `postal_area`, `commercial_region`) |
 | Numbers stored as text or float because of gaps | Converted to integers / dates | EDA |
 | Column names in two languages | Renamed to one English convention | `column_mapping` |
 | `random_noise` | Dropped: no relationship with either target | EDA, feature selection notebook |
 | Empty, identifier or almost-constant columns (`customer_type`, `company_name`, `address`, `warehouse`, `commercial_zone`, `country_or_region`) and repeated location columns | Dropped | > 90% one value, or redundant |
+| Customer table `clientes.csv` (optional) | Joined on `customer_id`, left join, so no purchase is lost or duplicated. Only `commercial_region` is used (classification). `customer_since_year` is not used: tenure is already in the purchase row (`customer_tenure_days`). `street` is dropped (same information as the address) | 1,143 customers, one row each. `customer_since_year` is never later than the purchase year (0 of 6,534 rows), and the region does not change over time, so the table adds no future information |
 
 Rows are never removed from the Kaggle file: every row needs a prediction.
 
@@ -81,6 +82,41 @@ again on the training part of every fold and never sees validation rows.
 | Column with no value in a fold | Filled with 0 (`keep_empty_features`) | In the earliest tuning fold `overdue_ratio` is empty; every fold keeps the same columns | Scores unchanged |
 | Categorical gaps | Own category "missing" | Missingness is informative | — |
 | Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Not compared: all runs use it |
+
+Order of the steps for each group of columns (`build_preprocessor`):
+
+| Columns | Steps |
+|---|---|
+| Numeric | winsorise → scale → impute (median) |
+| Skewed money / count columns (`log_features`) | winsorise → log1p → scale → impute (median) |
+| Spend columns (`knn_features`) | log1p → winsorise → scale → KNN impute: the neighbours are found on comparable, scaled values |
+| Categorical | impute ("missing" is a category) → target encode |
+| Missingness flags | created before imputation, so they still show where the gaps were |
+
+Scaling comes before imputation so that the KNN imputer measures distances on comparable scales.
+
+**What winsorising does.** Instead of removing extreme values, each numeric column is capped at limits learned from
+the training rows: values above the 99th percentile are replaced by the 99th percentile, values below the 1st by
+the 1st. The row stays in the data; only the extreme number is pulled in. For example, on the development rows:
+
+| Column | Median | 99th percentile (cap) | Largest value | Rows capped |
+|---|---|---|---|---|
+| `spend_90d` | €149 | €9,951 | €18,641 | 54 of 5,312 |
+| `prior_mean_purchase_value` | €616 | €3,792 | €6,685 | 54 of 5,312 |
+| `line_discount` | €8 | €1,230 | €4,103 | 54 of 5,312 |
+| `prior_purchase_count` | 9 | 209 | 262 | 54 of 5,312 |
+
+The 1st percentile of these columns is 0, so in practice only the top 1% is capped.
+
+- **Why capping and not removing:** Isolation Forest and LOF in the EDA showed that the extreme rows are real,
+  high-value customers, not errors, and every Kaggle row and new purchase needs a prediction, so no row can be
+  dropped.
+- **No leakage:** the limits are learned in `fit` on the training rows of each fold only (`Winsorizer` in
+  `src/preprocessing.py`); validation, locked-test and Kaggle rows are clipped to those same limits.
+- **Only the inputs are capped, never the target:** the large spends the regression model must predict are kept.
+- **Effect on the final models:** small. Tree models (CatBoost, HGB) split on the order of the values, and capping
+  only merges the top 1% into one value. It matters more for the linear models and for the distances of the KNN
+  imputer, where one extreme value would dominate.
 
 ### Feature selection
 Done in `Notebooks/feature_selection.ipynb`, on the development folds only, with the model fixed so that only the
@@ -125,6 +161,7 @@ tests, and the selector runs on top of them.
 each run. They are never used to fit, tune or choose anything. Rows less than 90 days before that period are
 removed, because their 90-day answer window would overlap it.
 Result: 5,312 development rows and 988 locked rows for classification; 2,799 and 506 for regression.
+15% keeps about 1,000 rows (500 returners) to measure on, while leaving most of the history for development.
 
 **Cross-validation on the development rows.** We use 5 folds in time order (`PurgedTimeSeriesSplit`): each fold
 trains on the past and validates on the next period, with an expanding training window. Rows are only used for
@@ -138,6 +175,15 @@ many rows. Random folds would let the model learn from a customer's future purch
 
 **Comparing two options.** Differences are read per fold, and with the corrected paired t-test, because the
 folds vary much more than most differences between options (AUC 0.74–0.82 between folds).
+
+**No leakage, checked.** `python check_leakage.py` confirms that the model inputs hold no target, identifier or
+date; that cleaning uses only the row itself; the 90-day gaps before the locked test set and in every fold; and
+that each Kaggle row gets the same prediction alone, in a shuffled order or with all rows together. Each check
+was shown to fail when the matching leak was planted on purpose.
+
+**Reproducibility.** Every random step has a fixed seed (`random_state: 42` in `config.yaml`: target encoder
+folds, models, tuning, feature selection), so a run with the same data and settings should give the same results.
+**TODO:** confirm by running `python main.py` twice with the final config and comparing `submission.csv`.
 
 ---
 
@@ -238,6 +284,9 @@ run is fast and reproducible. Every model's tuned settings are kept there, ready
   `spend_if_returns` for every row and `expected_spend` = probability of returning × predicted spend.
 - **Target in euros, not log.** Predicting log(spend) and converting back gives roughly the median, which
   under-predicts the large spenders: RMSE 2,178 vs 1,947.
+- **RMSE chooses the model; MAE and R² are reported.** RMSE weighs large errors more, and the large spenders
+  are the customers the commercial team most needs to get right. MAE gives the typical error in euros, and R²
+  the share of the variation explained; together the three are what the brief asks for on the test set.
 
 ### Models compared
 

@@ -3,15 +3,12 @@ Explanations of a fitted pipeline: which features drive it overall (permutation 
 SHAP, `explain_global`) and why one person got their probability (SHAP and LIME, `explain_rows`).
 
 Permutation importance and LIME work on the original columns (they call the whole pipeline);
-SHAP works on the features as the model receives them, after preprocessing, the anomaly score
-and feature selection. With target encoding, every original column is still one feature.
+SHAP works on the features as the model receives them, after preprocessing (and feature
+selection, when it is switched on). With target encoding, every original column is still one feature.
 """
 import os
-from turtle import right
-from xml.parsers.expat import model
 
 import matplotlib
-from xgboost import config
 matplotlib.use("Agg")                                   # saves figures without opening windows
 import matplotlib.pyplot as plt
 import numpy as np

@@ -19,7 +19,6 @@ import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.experimental import enable_iterative_imputer  # noqa: F401  (makes IterativeImputer importable)
 from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
@@ -265,7 +264,7 @@ def drop_duplicate_rows(df: pd.DataFrame, id_column: str = None) -> pd.DataFrame
         out = out.drop_duplicates(subset=id_column, keep="first")
     return out
 
-###### VER ESTA MERDA CLAUDE QUE FEZ ESTAS ########################################################################
+# ---- Feature engineering and dataset preparation: fixed rules that learn nothing from the data ----
 
 def safe_ratio(numerator: pd.Series, denominator: pd.Series, eps: float) -> pd.Series:
     """ Divides numerator by denominator, row by row, but returns NaN where the 

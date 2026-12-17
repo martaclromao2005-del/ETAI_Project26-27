@@ -36,7 +36,8 @@ def required_columns(config: dict) -> list:
     try:
         header = pd.read_csv(config["data"]["test_path"], nrows=0).columns
     except FileNotFoundError:
-        return []
+        return []                                   # no test file to read the header from: skip the column check
+    return [c for c in header if c not in OPTIONAL_COLUMNS]
 
 
 def numeric_columns(df: pd.DataFrame) -> pd.DataFrame:
