@@ -22,10 +22,11 @@ def merge_clients(
 ) -> pd.DataFrame:
     """
     Performs a left join between transaction records and customer attributes (`clientes.csv`).
-    Drops redundant columns specified in config (e.g. `street`) prior to merging.
+    Drops redundant columns specified in config (e.g. `street`) prior to merging. `validate="many_to_one"` stops
+    the run if a customer appears twice in the customer table, instead of silently duplicating purchases.
     """
     clients_clean = clients.copy()
     if drop_client_columns:
         cols_to_drop = [c for c in drop_client_columns if c in clients_clean.columns]
         clients_clean = clients_clean.drop(columns=cols_to_drop)
-    return df.merge(clients_clean, on=customer_column, how="left")
+    return df.merge(clients_clean, on=customer_column, how="left", validate="many_to_one")

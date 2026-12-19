@@ -17,7 +17,6 @@ data:
   target_clf: "repeat_purchase_90d"                 # classification target
   target_reg: "spend_next_90d"                      # regression target (defined only for customers who return)
   group_column: "is_first_purchase"                 # never tuned on; used only for the performance-by-group report
-  drop_columns: ["ID", "customer_id"]               # kept in the data, never used as features
   column_mapping:
     "Total a Pagar": "total_amount_due"
     "Total Bruto": "gross_total"
@@ -37,7 +36,7 @@ test_set:
   refit_on_all: true                                # after the assessment, refit the final models on ALL labelled rows
 
 cv:
-  type: "time_series"                               # time_series (purged, expanding window) | stratified (classification only)
+  type: "time_series"                               # purged time-series folds (expanding or sliding window)
   n_splits: 5
   gap_days: 90                                      # purge between training and validation = the target window
   # Training window. null = expanding window: every fold trains on all earlier years (the default).
@@ -105,120 +104,10 @@ diagnostics:
   recompute:
     prior_mean_purchase_value: {numerator: "prior_total_spend", denominator: "prior_purchase_count"}
 
-  canonical_categories:
-    payment_type:
-      "maybe tomorrow payment 1": "1"
-      "maybe tomorrow payment 2": "2"
-      "maybe tomorrow payment 3": "3"
-      "maybe tomorrow payment 4": "4"
-      "maybe tomorrow payment 5": "5"
-      "maybe tomorrow payment 6": "6"
-      "maybe tomorrow payment 7": "7"
-      "maybe tomorrow payment 8": "8"
-      "maybe tomorrow payment 9": "9"
-      "maybe tomorrow payment 10": "10"
-      "maybe tomorrow payment 11": "11"
-      "maybe tomorrow payment 12": "12"
-    salesperson:
-      "vlookup master 1": "1"
-      "vlookup master 2": "2"
-      "vlookup master 3": "3"
-      "vlookup master 4": "4"
-      "vlookup master 5": "5"
-      "vlookup master 6": "6"
-      "vlookup master 7": "7"
-      "vlookup master 8": "8"
-      "vlookup master 9": "9"
-    transport_method:
-      "maybe tomorrow delivery 1": "1"
-      "maybe tomorrow delivery 2": "2"
-      "maybe tomorrow delivery 3": "3"
-      "maybe tomorrow delivery 4": "4"
-      "maybe tomorrow delivery 6": "6"
-      "maybe tomorrow delivery 7": "7"
-      "maybe tomorrow delivery 8": "8"
-      "maybe tomorrow delivery 9": "9"
-      "maybe tomorrow delivery 10": "10"
-      "maybe tomorrow delivery 11": "11"
-      "maybe tomorrow delivery 12": "12"
-      "maybe tomorrow delivery 13": "13"
-      "maybe tomorrow delivery 14": "14"
-      "maybe tomorrow delivery 15": "15"
-      "maybe tomorrow delivery 16": "16"
-      "maybe tomorrow delivery 17": "17"
-      "maybe tomorrow delivery 18": "18"
-      "maybe tomorrow delivery 19": "19"
-      "maybe tomorrow delivery 20": "20"
-      "maybe tomorrow delivery 21": "21"
-      "maybe tomorrow delivery 22": "22"
-      "maybe tomorrow delivery 23": "23"
-      "maybe tomorrow delivery 24": "24"
-      "maybe tomorrow delivery 25": "25"
-      "maybe tomorrow delivery 26": "26"
-      "maybe tomorrow delivery 27": "27"
-      "maybe tomorrow delivery 28": "28"
-      "maybe tomorrow delivery 29": "29"
-      "maybe tomorrow delivery 30": "30"
-      "maybe tomorrow delivery 31": "31"
-      "maybe tomorrow delivery 32": "32"
-      "maybe tomorrow delivery 33": "33"
-      "maybe tomorrow delivery 34": "34"
-      "maybe tomorrow delivery 35": "35"
-      "maybe tomorrow delivery 36": "36"
-      "maybe tomorrow delivery 37": "37"
-      "maybe tomorrow delivery 38": "38"
-      "maybe tomorrow delivery 39": "39"
-      "maybe tomorrow delivery 40": "40"
-      "maybe tomorrow delivery 41": "41"
-      "maybe tomorrow delivery 42": "42"
-      "maybe tomorrow delivery 43": "43"
-      "maybe tomorrow delivery 44": "44"
-      "maybe tomorrow delivery 45": "45"
-      "maybe tomorrow delivery 46": "46"
-      "maybe tomorrow delivery 47": "47"
-      "maybe tomorrow delivery 48": "48"
-      "maybe tomorrow delivery 49": "49"
-      "maybe tomorrow delivery 50": "50"
-      "maybe tomorrow delivery 51": "51"
-      "maybe tomorrow delivery 52": "52"
-      "maybe tomorrow delivery 53": "53"
-      "maybe tomorrow delivery 54": "54"
-      "maybe tomorrow delivery 55": "55"
-      "maybe tomorrow delivery 56": "56"
-      "maybe tomorrow delivery 57": "57"
-      "maybe tomorrow delivery 58": "58"
-      "maybe tomorrow delivery 59": "59"
-      "maybe tomorrow delivery 60": "60"
-      "maybe tomorrow delivery 61": "61"
-      "maybe tomorrow delivery 62": "62"
-      "maybe tomorrow delivery 63": "63"
-      "maybe tomorrow delivery 64": "64"
-      "maybe tomorrow delivery 65": "65"
-      "maybe tomorrow delivery 66": "66"
-      "maybe tomorrow delivery 67": "67"
-      "maybe tomorrow delivery 68": "68"
-      "maybe tomorrow delivery 69": "69"
-      "maybe tomorrow delivery 70": "70"
-      "maybe tomorrow delivery 71": "71"
-      "maybe tomorrow delivery 72": "72"
-      "maybe tomorrow delivery 73": "73"
-      "maybe tomorrow delivery 74": "74"
-      "maybe tomorrow delivery 75": "75"
-      "maybe tomorrow delivery 76": "76"
-      "maybe tomorrow delivery 77": "77"
-      "maybe tomorrow delivery 78": "78"
-      "maybe tomorrow delivery 79": "79"
-      "maybe tomorrow delivery 80": "80"
-      "maybe tomorrow delivery 81": "81"
-      "maybe tomorrow delivery 82": "82"
-      "maybe tomorrow delivery 83": "83"
-    document_series:
-      "ctrl z series 1": "1"
-      "ctrl z series 2": "2"
-      "ctrl z series 3": "3"
-
-  # Customer-table column that is kept: only the first run of digits of the label is kept
-  category_code_columns: ["postal_area", "commercial_region"]        # "Region RG17: We Will See Later" -> "17"
+  # Categorical labels -> their code: only the first run of digits is kept, e.g. "Maybe Tomorrow Payment 7" -> "7",
+  # "Region RG17: We Will See Later" -> "17" (the text around the number is the same for every category)
+  category_code_columns: ["payment_type", "salesperson", "transport_method", "document_series",
+                          "postal_area", "commercial_region"]
 
   max_missing_row_share: 0.70                       # training rows with this share of predictors missing are dropped
 
@@ -383,16 +272,30 @@ recency_weights:
   classification: {enabled: false, half_life_years: 4}
   regression: {enabled: false, half_life_years: 4}
 
-# Learned step between preprocessing and the model: keeps the features that at least min_votes of three models
-# (random forest, gradient boosting, L1 linear model) choose. Per task (or one true/false for both).
+# Optional learned step between preprocessing and the model, re-fitted on the training rows of every fold.
+# `enabled` and `method` are set per task (or once for both). Methods (compared in Notebooks/feature_selection.ipynb):
+#   vote               VoteSelector: random forest + gradient boosting + L1 linear model vote; keeps >= min_votes
+#   kbest_f            filter: F-test of each column alone; keeps the best k
+#   kbest_mutual_info  filter: mutual information of each column alone; keeps the best k
+#   rfe                wrapper: recursive feature elimination with a linear model; keeps k
+#   from_model         embedded: random-forest importance above `threshold`
 feature_selection:
   enabled:
     classification: false
     regression: false
-  min_votes: 2                                      # 1 (keep almost all) .. 3 (keep only unanimous)
+  method:
+    classification: "vote"
+    regression: "vote"
+  k: 10                                             # kbest_f, kbest_mutual_info, rfe: columns to keep
+  min_votes: 2                                      # vote: 1 (keep almost all) .. 3 (keep only unanimous)
+  threshold: "mean"                                 # from_model: "mean" or "median" importance
   random_state: 42
-  search_space:                                     # tuned together with the model when tuning is on
-    select__min_votes: {type: int, low: 1, high: 3}
+  search_space:                                     # tuned with the model when tuning is on: only the chosen method's
+    vote:              {select__min_votes: {type: int, low: 1, high: 3}}
+    kbest_f:           {select__k: {type: int, low: 5, high: 40}}
+    kbest_mutual_info: {select__k: {type: int, low: 5, high: 40}}
+    rfe:               {select__n_features_to_select: {type: int, low: 5, high: 40}}
+    from_model:        {select__threshold: {type: categorical, choices: ["mean", "median"]}}
 
 tuning:
   enabled:                                          # per task (or one true/false for both)

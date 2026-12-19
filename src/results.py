@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from src.evaluate import train_window
-from src.model import enabled_for
+from src.model import build_selector, enabled_for, selection_label
 
 
 def save_scores(path: str, row: dict) -> pd.DataFrame:
@@ -30,7 +30,7 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
     tuning_line = (f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} inner folds, nested CV  "
                    f"random_state={tuning['random_state']}" if enabled_for(tuning.get("enabled"), task) else "off")
     selection = config.get("feature_selection") or {}
-    selection_line = (f"VoteSelector, min_votes={selection.get('min_votes', 2)} (inside the pipeline)"
+    selection_line = (f"{selection_label(build_selector(selection, task))} (inside the pipeline)"
                       if enabled_for(selection.get("enabled"), task) else "off")
     recency = (config.get("recency_weights") or {}).get(task) or {}
     recency_line = f"half-life {recency['half_life_years']} years" if recency.get("enabled") else "off"

@@ -32,7 +32,7 @@ from src.data import load_data
 from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
                           holdout_report, oof_classification_report, oof_regression_report, recent_rows, train_window,
                           best_f1_threshold, fold_thresholds, threshold_report)
-from src.model import build_pipeline, date_fit_params, enabled_for
+from src.model import build_pipeline, build_selector, date_fit_params, enabled_for, selection_label, selection_method
 from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
                                split_trainval_test)
 from src.results import save_run, save_scores, save_submission
@@ -60,8 +60,9 @@ def get_search_space(config: dict, task: str) -> dict:
         space = {(k.replace("model__", "model__regressor__", 1) if k.startswith("model__") else k): v
                  for k, v in space.items()}
     selection_config = config.get("feature_selection") or {}
-    if enabled_for(selection_config.get("enabled", False), task):
-        space.update(selection_config.get("search_space") or {})
+    if enabled_for(selection_config.get("enabled", False), task):       # only the chosen method's settings
+        method = selection_method(selection_config, task)
+        space.update((selection_config.get("search_space") or {}).get(method) or {})
     return space
 
 
@@ -107,7 +108,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     print("\n" + "=" * 70)
     print(f"{task.upper()}   |   model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold {cv_config.get('type', 'time_series')} CV   |   feature selection: "
-          f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
+          f"{selection_label(build_selector(selection_config, task) if selection_enabled else None)}")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)"
           f"   |   training window: {window_label}")
 
@@ -210,7 +211,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
 
     row = {"run": run, "task": task, "data": config["data"]["train_path"], "model": model_type, "tuned": tuning_enabled,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
-           "feature_selection": f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off",
+           "feature_selection": selection_label(pipeline.named_steps.get("select")),
            "recency_weights": recency, "train_window": f"{window}y" if window else "all",
            "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),

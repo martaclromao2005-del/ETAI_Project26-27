@@ -19,7 +19,6 @@ import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.experimental import enable_iterative_imputer  
 from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
@@ -94,18 +93,6 @@ def apply_ordering_rules(df: pd.DataFrame, rules: list, tolerance: float = 0.01)
 
     return pd.DataFrame(report_rows)
 
-def canonicalize_categories(df: pd.DataFrame, columns_and_maps: dict) -> pd.DataFrame:
-    """Replaces each label by its code using the {column: {label: code}} mapping from config.yaml."""
-    out = df.copy()
-    for col, mapping in columns_and_maps.items():
-        if col in out.columns:
-            cleaned = out[col].astype("string").str.strip()          # remove stray spaces
-            mapped = cleaned.str.lower().map(mapping)                # lookup is case-insensitive; unknown -> missing
-            result = mapped.fillna(cleaned)                          # unknown labels keep their original text
-            out[col] = result.astype(object).where(result.notna(), np.nan)   # pd.NA -> np.nan for sklearn
-    return out
-
-
 def extract_category_codes(df: pd.DataFrame, columns: list) -> pd.DataFrame:
     """
     Keeps only the category code of each label: "Maybe Tomorrow Payment 7" -> "7",
@@ -113,8 +100,8 @@ def extract_category_codes(df: pd.DataFrame, columns: list) -> pd.DataFrame:
     so only the first run of digits is kept. NaN stays NaN (`.str.extract` never turns a missing value into
     the text "nan").
 
-    Which columns it is applied to is set by `category_code_columns` in config.yaml.
-    Columns with an explicit mapping in `canonical_categories`are handled by `canonicalize_categories`.
+    Which columns it is applied to is set by `category_code_columns` in config.yaml. A new label with the same
+    pattern (e.g. a 13th payment type) gets its code too, without any change to the config.
     """
     out = df.copy()
     for col in columns:
@@ -236,7 +223,6 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
     out = df.copy()
     out[date_column] = pd.to_datetime(out[date_column], errors="coerce")       
     out = convert_integer_columns(out, diagnostics_config.get("int_columns", []))
-    out = canonicalize_categories(out, diagnostics_config.get("canonical_categories", {}))
     out = extract_category_codes(out, diagnostics_config.get("category_code_columns", []))
 
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
@@ -250,8 +236,9 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, date_column: str) 
 
 def drop_empty_rows(df: pd.DataFrame, max_missing_share: float, ignore_columns: list) -> pd.DataFrame:
     """
-    TRAINING DATA ONLY. Drops rows where at least `max_missing_share` of the predictor columns are missing
-    (`ignore_columns` -- targets, ids -- are not counted). In train these 65 rows hold nothing but the targets.
+    TRAINING DATA ONLY. Drops rows where at least `max_missing_share` of the columns are missing; columns in
+    `ignore_columns` are not counted. prepare_dataset counts every column (ignore_columns=[]): leaving out the
+    targets and ids drops the same 65 rows, which hold nothing but the targets.
     """
     predictors = [c for c in df.columns if c not in set(ignore_columns)]
     missing_share = df[predictors].isna().mean(axis=1)
@@ -403,9 +390,8 @@ def split_features_target(df: pd.DataFrame, data_config: dict):
     # extras: identifiers and date, kept aside for traceability, the chronological split and group analysis, never as features.
     extras = df[id_columns + [date_column]].copy()
 
-    # Columns that must NOT reach the model: targets (would leak the answer), identifiers, the raw date,
-    # and anything listed in drop_columns. A set merges the lists and removes duplicates.
-    drop = set(targets) | set(data_config.get("drop_columns", [])) | set(id_columns) | {date_column}
+    # Columns that must NOT reach the model: targets (would leak the answer), identifiers and the raw date.
+    drop = set(targets) | set(id_columns) | {date_column}
     X = df[[c for c in df.columns if c not in drop]]
     return X, y, extras
 
