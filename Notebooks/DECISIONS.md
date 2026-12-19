@@ -482,6 +482,57 @@ Plots and rankings are saved in `results/shap/`.
 
 ---
 
+## 11. Open-Ended — Customer Segmentation and Model Reliability
+
+### 11.1 Customer Segmentation
+
+**Objective.** Use model predictions to divide purchase occasions into groups and suggest commercial actions.
+
+**Methodology.** Combined the predicted probability of returning with the predicted spending if the customer returns. Used the classification threshold (0.42) and the median predicted spending to create four segments.
+
+**Results.** Segmented 986 purchase occasions:
+
+| Segment | Purchases | Percentage | Commercial action |
+|---|---:|---:|---|
+| High Value | 486 | 49.3% | Personalized retention |
+| Growth Potential | 276 | 28.0% | Cross-selling and upselling |
+| At Risk | 7 | 0.7% | Reactivation campaigns |
+| Low Priority | 217 | 22.0% | Automated campaigns |
+
+**Conclusion.** Most purchase occasions belong to the High Value segment, combining high return probability with high spending potential. Only a small number are At Risk.
+
+This segmentation helps the company prioritize commercial actions based on predicted customer behavior.
+
+The analysis considers purchase occasions, not unique customers, and the proposed actions have not been tested.
+
+**Outputs:** `results/open_ended/`
+
+### 11.2 Model Reliability by Customer Type
+
+**Objective.** Compare model performance between first-time and returning customers using out-of-fold predictions.
+
+**Methodology.** We compared classification performance using ROC AUC and regression performance using RMSE and MAE, grouping observations by `is_first_purchase`.
+
+**Results.**
+
+| Customer Type | Classification ROC AUC (n) | Regression RMSE | Regression MAE | Mean Spend |
+|---|---|---|---|---|
+| Returning Customer | 0.785 (4,097) | €1,948.2 | €1,231.2 | €2,048.9 |
+| First Purchase | 0.590 (332) | €1,558.5 | €882.8 | €1,105.4 |
+
+**Conclusion.** The classification model performs better for returning customers (ROC AUC 0.785 vs. 0.590), suggesting that purchase history may improve predictions.
+
+For regression, first-time customers have lower RMSE and MAE, but also lower average spending. Relative to mean spending, their MAE is higher (79.9% vs. 60.1%), indicating that lower absolute errors do not necessarily mean better relative performance.
+
+Overall, customer history appears particularly useful for classification, while regression performance should be interpreted considering differences in spending levels and group sizes.
+
+**Limitation.** The first-purchase group is much smaller, especially for regression (77 observations vs. 2,256 for returning customers).
+
+**Outputs:** `results/open_ended/`
+
+---
+
+
 ## Known limitations
 - The ranges, features and models were compared on the same CV folds. The locked test is the independent check.
 - The fixed settings of the final HGB regression model come from an earlier tuning run on those same folds, so
