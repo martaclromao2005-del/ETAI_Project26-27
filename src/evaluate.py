@@ -7,10 +7,10 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from sklearn.metrics import (
-    accuracy_score, average_precision_score, classification_report, confusion_matrix, f1_score, fbeta_score,
-    get_scorer, make_scorer, mean_absolute_error, mean_squared_error, r2_score, roc_auc_score,
+    accuracy_score, average_precision_score, classification_report, confusion_matrix, f1_score, get_scorer,
+    mean_absolute_error, mean_squared_error, r2_score, roc_auc_score,
 )
-from sklearn.model_selection import StratifiedKFold, cross_validate
+from sklearn.model_selection import cross_validate
 
 from src.model import date_fit_params
 
@@ -90,30 +90,19 @@ class PurgedTimeSeriesSplit:
 
 def build_cv_splitter(cv_config: dict, task: str = None):
     """
-    Splitter from config.yaml's `cv` section: "time_series" (default, needs `groups`=dates; expanding, or
-    sliding with `max_train_years`) or "stratified" (shuffled stratified k-fold, classification only).
+    Splitter from config.yaml's `cv` section: purged time-series folds (needs `groups` = purchase dates;
+    expanding window, or sliding with `max_train_years`). Shuffled k-fold is not offered: it would validate on
+    purchases older than the training rows, which leaks the future into training on this data.
     """
     kind = cv_config.get("type", "time_series")
-    if kind == "time_series":
-        return PurgedTimeSeriesSplit(cv_config["n_splits"], cv_config.get("gap_days", 90),
-                                     train_window(cv_config, task))
-    if kind == "stratified":
-        return StratifiedKFold(cv_config["n_splits"], shuffle=True, random_state=cv_config.get("random_state", 42))
-    raise ValueError(f"Unknown cv type: {kind}. Options: time_series, stratified")
+    if kind != "time_series":
+        raise ValueError(f"Unknown cv type: {kind}. Only time_series is supported (the data is ordered in time).")
+    return PurgedTimeSeriesSplit(cv_config["n_splits"], cv_config.get("gap_days", 90), train_window(cv_config, task))
 
 
 def build_scorers(metrics: list) -> dict:
-    """
-    {name: scorer} for scikit-learn metric names (`roc_auc`, `neg_root_mean_squared_error`, ...), plus
-    `fbeta_<beta>` (e.g. `fbeta_2`: recall weighted twice as much as precision).
-    """
-    scorers = {}
-    for name in metrics:
-        if name.startswith("fbeta_"):
-            scorers[name] = make_scorer(fbeta_score, beta=float(name.split("_", 1)[1]), zero_division=0)
-        else:
-            scorers[name] = get_scorer(name)
-    return scorers
+    """{name: scorer} for scikit-learn metric names (`roc_auc`, `neg_root_mean_squared_error`, ...)."""
+    return {name: get_scorer(name) for name in metrics}
 
 
 def _predict(model, X, task: str) -> np.ndarray:

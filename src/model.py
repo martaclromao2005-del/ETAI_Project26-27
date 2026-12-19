@@ -1,7 +1,10 @@
 """
-Model construction for both tasks: the model alone (`build_model`), the feature-selection step (`VoteSelector`)
-and preprocessing + selection + model as one estimator (`build_pipeline`).
+Model construction for both tasks: the model alone (`build_model`), the feature-selection step (`build_selector`:
+one of five methods, `VoteSelector` among them) and preprocessing + selection + model as one estimator
+(`build_pipeline`).
 """
+from functools import partial
+
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator
@@ -12,8 +15,9 @@ from sklearn.ensemble import (
     GradientBoostingRegressor, HistGradientBoostingClassifier, HistGradientBoostingRegressor,
     RandomForestClassifier, RandomForestRegressor,
 )
-from sklearn.feature_selection import SelectorMixin
-from sklearn.linear_model import Lasso, LogisticRegression, Ridge
+from sklearn.feature_selection import (RFE, SelectFromModel, SelectKBest, SelectorMixin, f_classif, f_regression,
+                                       mutual_info_classif, mutual_info_regression)
+from sklearn.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from sklearn.naive_bayes import GaussianNB
 from sklearn.pipeline import Pipeline
 from sklearn.random_projection import SparseRandomProjection
@@ -172,6 +176,60 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         return self.support_
 
 
+SELECTION_METHODS = ("vote", "kbest_f", "kbest_mutual_info", "rfe", "from_model")
+
+
+def selection_method(selection_config: dict, task: str) -> str:
+    """The method set in `feature_selection.method`: one name for both tasks, or one per task."""
+    method = (selection_config or {}).get("method", "vote")
+    if isinstance(method, dict):
+        method = method.get(task, "vote")
+    if method not in SELECTION_METHODS:
+        raise ValueError(f"Unknown feature_selection.method: {method}. Options: {list(SELECTION_METHODS)}")
+    return method
+
+
+def build_selector(selection_config: dict, task: str = "classification"):
+    """
+    The feature-selection step chosen by `feature_selection.method` in config.yaml. Every method is fitted on the
+    training rows only (it is a step of the Pipeline), on the preprocessed columns.
+      vote               VoteSelector: keeps the columns with at least `min_votes` of 3 votes (combined)
+      kbest_f            the `k` columns with the highest F statistic, each column alone (filter)
+      kbest_mutual_info  the `k` columns with the highest mutual information, each column alone (filter)
+      rfe                recursive feature elimination with a linear model down to `k` columns (wrapper)
+      from_model         random-forest importance above `threshold` ("mean" or "median") (embedded)
+    """
+    method = selection_method(selection_config, task)
+    k = selection_config.get("k", 10)
+    seed = selection_config.get("random_state")
+    clf = task == "classification"
+    if method == "vote":
+        return VoteSelector(min_votes=selection_config.get("min_votes", 2), random_state=seed, task=task)
+    if method == "kbest_f":
+        return SelectKBest(f_classif if clf else f_regression, k=k)
+    if method == "kbest_mutual_info":
+        return SelectKBest(partial(mutual_info_classif if clf else mutual_info_regression, random_state=seed), k=k)
+    if method == "rfe":
+        return RFE(LogisticRegression(max_iter=2000) if clf else LinearRegression(), n_features_to_select=k)
+    forest = (RandomForestClassifier if clf else RandomForestRegressor)(
+        n_estimators=200, min_samples_leaf=20, random_state=seed, n_jobs=-1)
+    return SelectFromModel(forest, threshold=selection_config.get("threshold", "mean"))
+
+
+def selection_label(selector) -> str:
+    """Short description of a selection step for the printout and the scoreboard, e.g. "vote, min_votes 2"."""
+    if selector is None:
+        return "off"
+    if isinstance(selector, VoteSelector):
+        return f"vote, min_votes {selector.min_votes}"
+    if isinstance(selector, SelectKBest):
+        score = getattr(selector.score_func, "func", selector.score_func).__name__
+        return f"{'kbest_mutual_info' if score.startswith('mutual_info') else 'kbest_f'}, k {selector.k}"
+    if isinstance(selector, RFE):
+        return f"rfe, k {selector.n_features_to_select}"
+    return f"from_model, threshold {selector.threshold}"
+
+
 # --------------------------------------------------------------------------------------------------------------
 # Recency weights (optional) and the full pipeline
 # --------------------------------------------------------------------------------------------------------------
@@ -201,7 +259,7 @@ class RecencyWeightedPipeline(Pipeline):
             raise ValueError("Recency weights are on: fit needs purchase_dates (see date_fit_params).")
         weights = recency_weights(purchase_dates, self.half_life_years)
         params = {"model__sample_weight": weights}
-        if "select" in self.named_steps:
+        if isinstance(self.named_steps.get("select"), VoteSelector):    # the other selectors take no weights
             params["select__sample_weight"] = weights
         return super().fit(X, y, **params)
 
@@ -222,15 +280,15 @@ def build_pipeline(preprocessing_config: dict, model_config: dict, selection_con
                    task: str = "classification", memory=None, recency_config: dict = None) -> Pipeline:
     """
     The estimator that is cross-validated, tuned and refit: preprocessing, feature selection (if
-    `selection_config["enabled"]`) and model as one Pipeline, so every learned step is re-fit on the training
-    part of each fold. Step names address hyperparameters from outside (`model__max_depth`,
-    `select__min_votes`). `memory` (a folder) caches the fitted preprocessing and selection steps.
+    `selection_config["enabled"]`, with the method in `selection_config["method"]`) and model as one Pipeline,
+    so every learned step is re-fit on the training part of each fold. Step names address hyperparameters from
+    outside (`model__max_depth`, `select__min_votes`, `select__k`). `memory` (a folder) caches the fitted
+    preprocessing and selection steps.
     With `recency_config["enabled"]` the model is trained with recency weights (RecencyWeightedPipeline).
     """
     steps = [("prep", build_preprocessor(preprocessing_config, task=task))]
     if selection_config and enabled_for(selection_config.get("enabled", False), task):
-        steps.append(("select", VoteSelector(min_votes=selection_config.get("min_votes", 2),
-                                             random_state=selection_config.get("random_state"), task=task)))
+        steps.append(("select", build_selector(selection_config, task)))
     steps.append(("model", build_model(model_config, task)))
     if recency_config and recency_config.get("enabled", False):
         if model_config["type"] == "oblique_random_forest":      # its trees sit in a Pipeline, which takes no weights
