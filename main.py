@@ -395,6 +395,13 @@ def main():
         print("\nExplanations (permutation importance, SHAP, LIME) ...", flush=True)
         run_explanations(config)
 
+    # 6. Open-Ended Analysis
+    if set(tasks) == {"classification", "regression"}:
+        from src.open_ended import run_open_ended
+
+        print("\nRunning Open-Ended Analysis...")
+        run_open_ended(run)
+
 
 if __name__ == "__main__":
     main()
