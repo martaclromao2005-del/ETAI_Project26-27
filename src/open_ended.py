@@ -1,184 +1,154 @@
-
 import os
 import json
 import re
-from glob import glob
+import argparse
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-
+import matplotlib.pyplot as plt
 
 
 #CUSTOMER SEGMENTATION
 
-#Load model predictions
-df = pd.read_csv("results/submission_full.csv")
+def customer_segmentation():
 
-#Define segmentation thresholds
-with open("models/threshold.json", encoding="utf-8") as f:
-    probability_threshold = float(json.load(f)["threshold"])
+    os.makedirs("results/open_ended", exist_ok=True)
 
-spending_threshold = df["spend_if_returns"].median()
+    df = pd.read_csv("results/submission_full.csv")
 
-#Assign segments
-conditions = [
-    (df["repeat_probability"] >= probability_threshold)
-    & (df["spend_if_returns"] >= spending_threshold),
+    with open("models/threshold.json") as f:
+        probability_threshold = json.load(f)["threshold"]
 
-    (df["repeat_probability"] >= probability_threshold)
-    & (df["spend_if_returns"] < spending_threshold),
+    spending_threshold = df["spend_if_returns"].median()
 
-    (df["repeat_probability"] < probability_threshold)
-    & (df["spend_if_returns"] >= spending_threshold),
+    conditions = [
+        (df["repeat_probability"] >= probability_threshold)
+        & (df["spend_if_returns"] >= spending_threshold),
 
-    (df["repeat_probability"] < probability_threshold)
-    & (df["spend_if_returns"] < spending_threshold),
-]
+        (df["repeat_probability"] >= probability_threshold)
+        & (df["spend_if_returns"] < spending_threshold),
 
-segments = [
-    "High Value",
-    "Growth Potential",
-    "At Risk",
-    "Low Priority",
-]
+        (df["repeat_probability"] < probability_threshold)
+        & (df["spend_if_returns"] >= spending_threshold),
 
-df["segment"] = np.select(
-    conditions,
-    segments,
-    default="Unknown",
-)
+        (df["repeat_probability"] < probability_threshold)
+        & (df["spend_if_returns"] < spending_threshold),
+    ]
 
-#Segment summary
-summary = (
-    df.groupby("segment")
-    .agg(
-        n_purchases=("ID", "count"),
+    segments = [
+        "High Value",
+        "Growth Potential",
+        "At Risk",
+        "Low Priority",
+    ]
+
+    df["segment"] = np.select(
+        conditions, segments, default="Unknown"
+    )
+
+    summary = df.groupby("segment").agg(
+        n_purchases=("segment", "size"),
         avg_return_probability=("repeat_probability", "mean"),
         avg_spend_if_returns=("spend_if_returns", "mean"),
         avg_expected_spend=("expected_spend", "mean"),
     )
-    .reindex(segments)
-)
 
-summary["percentage"] = (
-    summary["n_purchases"] / len(df) * 100
-)
-
-summary = summary.round(2)
-
-print("\n========== CUSTOMER SEGMENTATION ==========")
-print(f"Total purchase occasions: {len(df)}")
-print(f"Probability threshold: {probability_threshold:.2f}")
-print(f"Spending threshold: EUR {spending_threshold:.2f}")
-print("\n", summary.to_string())
-
-#Save results
-os.makedirs("results/open_ended", exist_ok=True)
-
-df.to_csv(
-    "results/open_ended/customer_segments.csv",
-    index=False,
-)
-
-summary.to_csv(
-    "results/open_ended/segment_summary.csv",
-)
-
-#Segmentation scatter plot
-fig, ax = plt.subplots(figsize=(11, 7))
-
-colors = {
-    "High Value": "tab:blue",
-    "Growth Potential": "tab:orange",
-    "At Risk": "tab:green",
-    "Low Priority": "tab:red",
-}
-
-for segment in segments:
-    subset = df[df["segment"] == segment]
-    n = len(subset)
-    percentage = n / len(df) * 100
-
-    ax.scatter(
-        subset["repeat_probability"],
-        subset["spend_if_returns"],
-        label=f"{segment} ({n}; {percentage:.1f}%)",
-        color=colors[segment],
-        alpha=0.5,
-        s=22,
+    summary["percentage"] = (
+        summary["n_purchases"] / len(df) * 100
     )
 
-ax.axvline(
-    probability_threshold,
-    linestyle="--",
-    color="gray",
-)
+    summary = summary.reindex(segments).round(2)
 
-ax.axhline(
-    spending_threshold,
-    linestyle="--",
-    color="gray",
-)
+    df.to_csv(
+        "results/open_ended/customer_segments.csv",
+        index=False
+    )
 
-ax.set_xlabel("Predicted Repeat Purchase Probability")
-ax.set_ylabel("Predicted Spending if Returning (EUR)")
-ax.set_title("Purchase Occasion Segmentation")
+    summary.to_csv(
+        "results/open_ended/segment_summary.csv"
+    )
 
-ax.text(
-    probability_threshold + 0.01,
-    0.98,
-    f"Probability threshold = {probability_threshold:.2f}",
-    transform=ax.get_xaxis_transform(),
-    fontsize=9,
-    va="top",
-)
+    colors = {
+        "High Value": "#2878B5",
+        "Growth Potential": "#38A169",
+        "At Risk": "#E49B35",
+        "Low Priority": "#8A8F99",
+    }
 
-ax.text(
-    0.98,
-    spending_threshold + 80,
-    f"Spending threshold = EUR {spending_threshold:,.0f}",
-    transform=ax.get_yaxis_transform(),
-    fontsize=9,
-    ha="right",
-)
+    fig, ax = plt.subplots(figsize=(11, 6))
 
-ax.legend(
-    loc="upper left",
-    bbox_to_anchor=(1.02, 1),
-    borderaxespad=0,
-    title="Customer Segments",
-)
-ax.grid(alpha=0.15)
+    for segment in segments:
+        subset = df[df["segment"] == segment]
+        n = len(subset)
+        percentage = n / len(df) * 100
 
-plt.tight_layout()
-plt.savefig(
-    "results/open_ended/customer_segmentation.png",
-    dpi=300,
-)
-plt.close()
-
-print("\nSegmentation completed.")
-print("Note: Results refer to purchase occasions, not unique customers.")
-
-
-#MODEL RELIABILITY BY CUSTOMER TYPE
-
-#Find the latest report for each model
-def latest_report(task):
-    files = glob(f"results/run_{task}_*.txt")
-
-    if not files:
-        raise FileNotFoundError(
-            f"No report found for {task} in results/"
+        ax.scatter(
+            subset["repeat_probability"],
+            subset["spend_if_returns"],
+            label=f"{segment} ({n}, {percentage:.1f}%)",
+            color=colors[segment],
+            alpha=0.55,
+            s=27
         )
 
-    return max(files, key=os.path.getmtime)
+    ax.axvline(
+        probability_threshold,
+        color="black",
+        linestyle="--"
+    )
+
+    ax.axhline(
+        spending_threshold,
+        color="black",
+        linestyle="--"
+    )
+
+    ax.set_title("Customer Segmentation")
+    ax.set_xlabel(
+        "Predicted Probability of Repeat Purchase"
+    )
+    ax.set_ylabel(
+        "Predicted Spend if Customer Returns (EUR)"
+    )
+    ax.set_xlim(0, 1)
+
+    ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(1.02, 1),
+        title="Customer Segments"
+    )
+
+    ax.grid(alpha=0.15)
+
+    plt.tight_layout()
+    plt.savefig(
+        "results/open_ended/customer_segmentation.png",
+        dpi=300,
+        bbox_inches="tight"
+    )
+    plt.close()
+
+    print("\n========== CUSTOMER SEGMENTATION ==========")
+    print(f"Total purchase occasions: {len(df)}")
+    print(f"Probability threshold: {probability_threshold:.2f}")
+    print(f"Spending threshold: EUR {spending_threshold:.2f}")
+    print()
+    print(summary.to_string())
+    print("\nSegmentation completed.")
+    print("Results refer to purchase occasions, not unique customers.")
 
 
-#Extract out-of-fold metrics by customer type
-def read_group_metrics(task):
-    path = latest_report(task)
+#MODEL RELIABILITY
+
+def read_group_metrics(task, run):
+
+    # Use the report generated by this exact main.py run.
+    path = f"results/run_{task}_{run}.txt"
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"Missing report from current run: {path}"
+        )
 
     with open(path, encoding="utf-8") as f:
         report = f.read()
@@ -195,14 +165,22 @@ def read_group_metrics(task):
 
     section = report.rsplit(heading, 1)[-1]
 
-    metric_name = "AUC" if task == "classification" else "RMSE"
+    metric_name = (
+        "AUC" if task == "classification"
+        else "RMSE"
+    )
+
     rows = []
 
     for line in section.splitlines():
-        if rows and not line.strip():
+
+        if len(rows) == 2:
             break
 
-        match = re.match(r"\s*([01])\s+n=(\d+)", line)
+        match = re.match(
+            r"\s*([01])\s+n=(\d+)",
+            line
+        )
 
         if not match:
             continue
@@ -212,7 +190,7 @@ def read_group_metrics(task):
 
         metric_match = re.search(
             rf"{metric_name}=([\d.]+)",
-            line,
+            line
         )
 
         if not metric_match:
@@ -220,118 +198,169 @@ def read_group_metrics(task):
 
         row = {
             "customer_type": (
-                "First Purchase" if group == 1
+                "First Purchase"
+                if group == 1
                 else "Returning Customer"
             ),
             "n": n,
-            "metric": float(metric_match.group(1)),
+            "metric": float(metric_match.group(1))
         }
 
-        if task == "regression":
-            mae_match = re.search(r"MAE=([\d.]+)", line)
-            spend_match = re.search(r"mean spend=([\d.]+)", line)
+        if task == "classification":
 
-            if not mae_match or not spend_match:
-                raise ValueError(
-                    f"Missing regression metrics in {path}"
+            recall_match = re.search(
+                r"recall=([\d.]+)", line
+            )
+
+            fpr_match = re.search(
+                r"FPR=([\d.]+)", line
+            )
+
+            if recall_match:
+                row["recall"] = float(
+                    recall_match.group(1)
                 )
 
-            row["MAE"] = float(mae_match.group(1))
-            row["mean_spend"] = float(spend_match.group(1))
+            if fpr_match:
+                row["FPR"] = float(
+                    fpr_match.group(1)
+                )
+
+        else:
+
+            mae_match = re.search(
+                r"MAE=([\d.]+)", line
+            )
+
+            spend_match = re.search(
+                r"mean spend=([\d.]+)", line
+            )
+
+            if mae_match:
+                row["MAE"] = float(
+                    mae_match.group(1)
+                )
+
+            if spend_match:
+                row["mean_spend"] = float(
+                    spend_match.group(1)
+                )
 
         rows.append(row)
 
     if len(rows) != 2:
         raise ValueError(
-            f"Could not read both customer groups from {path}"
+            f"Could not read both groups from {path}"
         )
 
     print(f"\nSource report: {path}")
+
     return pd.DataFrame(rows)
 
 
+#CLASSIFICATION RELIABILITY
 
-#Classification reliability
-classification = read_group_metrics("classification")
+def classification_reliability(run):
 
-print("\n========== CLASSIFICATION RELIABILITY ==========")
-print(classification.to_string(index=False))
+    metrics = read_group_metrics("classification", run)
 
-fig, ax = plt.subplots(figsize=(7, 5))
-
-bars = ax.bar(
-    classification["customer_type"],
-    classification["metric"],
-    color=["steelblue", "orange"],
-)
-
-ax.set_ylabel("ROC AUC")
-ax.set_title("Classification Performance by Customer Type")
-ax.set_ylim(0, 1)
-
-for bar, value in zip(bars, classification["metric"]):
-    ax.text(
-        bar.get_x() + bar.get_width() / 2,
-        value + 0.02,
-        f"{value:.3f}",
-        ha="center",
+    metrics.to_csv(
+        "results/open_ended/classification_reliability.csv",
+        index=False
     )
 
-plt.tight_layout()
-plt.savefig(
-    "results/open_ended/classification_by_customer_type.png",
-    dpi=300,
-)
-plt.close()
+    print("\n========== CLASSIFICATION RELIABILITY ==========")
+    print(metrics.to_string(index=False))
 
-classification.to_csv(
-    "results/open_ended/classification_reliability.csv",
-    index=False,
-)
+    fig, ax = plt.subplots(figsize=(8, 5))
 
-
-#Regression reliability
-regression = read_group_metrics("regression")
-
-print("\n========== REGRESSION RELIABILITY ==========")
-print(regression.to_string(index=False))
-
-fig, ax = plt.subplots(figsize=(7, 5))
-
-bars = ax.bar(
-    regression["customer_type"],
-    regression["metric"],
-    color=["steelblue", "orange"],
-)
-
-ax.set_ylabel("RMSE (EUR)")
-ax.set_title("Regression Performance by Customer Type")
-
-ax.set_ylim(
-    0,
-    regression["metric"].max() * 1.2,
-)
-
-for bar, value in zip(bars, regression["metric"]):
-    ax.text(
-        bar.get_x() + bar.get_width() / 2,
-        value,
-        f"{value:,.0f}",
-        ha="center",
-        va="bottom",
+    bars = ax.bar(
+        metrics["customer_type"],
+        metrics["metric"],
+        color=["#2878B5", "#E49B35"],
+        width=0.6
     )
 
-plt.tight_layout()
-plt.savefig(
-    "results/open_ended/regression_by_customer_type.png",
-    dpi=300,
-)
-plt.close()
+    ax.bar_label(
+        bars,
+        fmt="%.3f",
+        padding=3
+    )
 
-regression.to_csv(
-    "results/open_ended/regression_reliability.csv",
-    index=False,
-)
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("ROC AUC")
+    ax.set_title(
+        "Classification Reliability by Customer Type"
+    )
+    ax.grid(axis="y", alpha=0.15)
 
-print("\n========== OPEN-ENDED COMPLETED ==========")
-print("All results saved to results/open_ended/")
+    plt.tight_layout()
+    plt.savefig(
+        "results/open_ended/classification_by_customer_type.png",
+        dpi=300
+    )
+    plt.close()
+
+
+#REGRESSION RELIABILITY
+
+def regression_reliability(run):
+
+    metrics = read_group_metrics("regression", run)
+
+    metrics.to_csv(
+        "results/open_ended/regression_reliability.csv",
+        index=False
+    )
+
+    print("\n========== REGRESSION RELIABILITY ==========")
+    print(metrics.to_string(index=False))
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+
+    bars = ax.bar(
+        metrics["customer_type"],
+        metrics["metric"],
+        color=["#2878B5", "#E49B35"],
+        width=0.6
+    )
+
+    ax.bar_label(
+        bars,
+        fmt="%.0f",
+        padding=3
+    )
+
+    ax.set_ylabel("RMSE (EUR)")
+    ax.set_title(
+        "Regression Reliability by Customer Type"
+    )
+    ax.grid(axis="y", alpha=0.15)
+
+    plt.tight_layout()
+    plt.savefig(
+        "results/open_ended/regression_by_customer_type.png",
+        dpi=300
+    )
+    plt.close()
+
+
+#RUN ALL OPEN-ENDED ANALYSES
+
+def run_open_ended(run):
+
+    customer_segmentation()
+    classification_reliability(run)
+    regression_reliability(run)
+
+    print("\n========== OPEN-ENDED COMPLETED ==========")
+    print("All results saved to results/open_ended/")
+
+
+if __name__ == "__main__":
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run", required=True)
+    args = parser.parse_args()
+
+    run_open_ended(args.run)
