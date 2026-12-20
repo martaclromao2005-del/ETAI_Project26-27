@@ -81,6 +81,16 @@ def choose_threshold(setting, y_true, proba, fold_ids=None) -> float:
     return float(np.round(np.median(fold_thresholds(y_true, proba, fold_ids)), 2))
 
 
+def features_text(value) -> str:
+    """The scoreboard's features column: "50", "50->36", or "?" for runs from before it was recorded."""
+    if value != value:                                  # NaN
+        return "?"
+    try:
+        return str(int(float(value)))
+    except ValueError:
+        return str(value)
+
+
 def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run: str, cache_dir: str):
     """
     Cross-validation, tuning, reports, assessment on the locked test set and logging for one task.
@@ -115,6 +125,13 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     prep_cfg = task_preprocessing(config["preprocessing"], task)                  # shared settings + this task's features
     recency_cfg = (config.get("recency_weights") or {}).get(task) or {}
     recency = f"half-life {recency_cfg['half_life_years']}y" if recency_cfg.get("enabled", False) else "off"
+    imputer = (prep_cfg.get("imputation") or {}).get("numeric_strategy", "median")
+    outliers = (prep_cfg.get("outliers") or {}).get("method", "none")
+    n_features = (sum(len(prep_cfg.get(key) or []) for key in
+                      ["numeric_features", "log_features", "knn_features", "categorical_features", "binary_features"])
+                  + len(prep_cfg.get("missing_indicator_sources") or []))
+    print(f"Preprocessing: encoder {prep_cfg['encoder']} | scaler {prep_cfg['scaler']} | imputer {imputer} | "
+          f"outliers {outliers} | {n_features} input columns (with the missing-value flags)")
     print(f"Recency weights: {recency}")
     pipeline = build_pipeline(prep_cfg, model_cfg, selection_config, task=task, memory=cache_dir,
                               recency_config=recency_cfg)
@@ -123,10 +140,12 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
                                                  selection_metric, groups=groups, task=task, n_jobs=n_jobs)
     fold_scores, oof_preds, oof_mask = cross_validate_pipeline(pipeline, X_dev, y_dev, cv, scorers, selection_metric,
                                                                groups=groups, task=task, n_jobs=n_jobs)
-    floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
+    # config_params: the CV score with the settings written in config.yaml (a fixed `k` for the selection step),
+    # before any tuning; with tuning on, `mean` is the tuned (nested-CV) score
+    floor, config_params = floor_scores["validation"].mean(), fold_scores["validation"].mean()
 
     print("\nDefault hyperparameters (config.yaml)")
-    print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
+    print(f"  {selection_metric}: {config_params:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
           f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
     report = (f"Hyperparameters from config.yaml: {model_cfg.get('params')}\n\n"
               + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
@@ -195,13 +214,16 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     keep = recent_rows(dates_dev, window)
     pipeline.fit(X_dev[keep], y_dev[keep], **date_fit_params(pipeline, dates_dev[keep]))
     refit = f"Final model: {model_type} refit on {int(keep.sum())} development rows ({window_label})."
+    features = str(n_features)                          # scoreboard: input columns, "50->36" when a selection step keeps 36
     if selection_enabled:
         try:
             all_features = pipeline.named_steps["prep"].get_feature_names_out()
             kept = pipeline.named_steps["select"].get_feature_names_out(all_features)
             refit += f"\nFeatures kept: {len(kept)} of {len(all_features)}: {', '.join(kept)}"
+            features = f"{n_features}->{len(kept)}"
         except Exception as error:                      # names are a report extra: never lose a finished run for them
             refit += f"\nFeatures kept: names unavailable ({error})"
+            features = f"{n_features}->?"
     report += "\n\n" + refit
 
     if len(X_lock):
@@ -211,11 +233,12 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
 
     row = {"run": run, "task": task, "data": config["data"]["train_path"], "model": model_type, "tuned": tuning_enabled,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
+           "imputer": imputer, "outliers": outliers, "features": features,
            "feature_selection": selection_label(pipeline.named_steps.get("select")),
            "recency_weights": recency, "train_window": f"{window}y" if window else "all",
            "params": str(model_cfg.get("params")), "tuned_params": str(study.best_params) if study else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
-           "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor, **f1_scores,
+           "std": final_scores["validation"].std(ddof=1), "config_params": config_params, "floor": floor, **f1_scores,
            # regression: the other two graded metrics (CV mean; MAE in EUR, positive)
            **({"mae": -final_scores["neg_mean_absolute_error"].mean()} if "neg_mean_absolute_error" in final_scores else {}),
            **({"r2": final_scores["r2"].mean()} if "r2" in final_scores else {}),
@@ -223,13 +246,16 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     runs = save_scores(results_cfg.get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
     same = same.assign(recency_weights=same["recency_weights"].fillna("off"),      # runs from before these options
-                       train_window=same["train_window"].fillna("all"))
+                       train_window=same["train_window"].fillna("all"),
+                       imputer=same["imputer"].fillna("?"),                       # not recorded before 20 Dec
+                       outliers=same["outliers"].fillna("?"),
+                       features=same["features"].map(features_text))
     # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
     f1_columns = [c for c in ["f1", "f1_floor", "threshold"] if task == "classification" and c in same.columns]
     f1_columns += [c for c in ["mae", "r2"] if task == "regression" and c in same.columns]   # empty for old runs
     board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "feature_selection", "recency_weights", "train_window", "mean", "std", "untuned",
-               "floor"] + f1_columns]
+             [["run", "model", "tuned", "features", "feature_selection", "encoder", "scaler", "imputer", "outliers",
+               "recency_weights", "train_window", "mean", "std", "config_params", "floor"] + f1_columns]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs of this task on the same data and metric; best first)\n{board}")

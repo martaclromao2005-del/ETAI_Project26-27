@@ -1,8 +1,9 @@
 # Decisions
 
 What we decided at each step, the alternatives we tested and the evidence. Numbers come from the run reports in
-`results/`, the scoreboard `results/runs.csv` and the notebooks in `Notebooks/` (`EDA.ipynb`,
-`feature_selection.ipynb`). Every setting named here lives in `config.yaml`.
+`results/`, the scoreboard `results/runs.csv`, the comparison of every option on 20 Dec 2026
+(`results/grid_20261220.csv`: 135 tuned runs, one row per option) and the notebooks in `Notebooks/` (`EDA.ipynb`,
+`Feature_Engineering.ipynb`, `feature_selection.ipynb`, `feature_selection_auto.ipynb`). Every setting named here lives in `config.yaml`.
 
 > DRAFT. Items marked **TODO** still need a decision or a check.
 
@@ -43,7 +44,7 @@ training file and the Kaggle file (`prepare_dataset` in `src/preprocessing.py`).
 | Column names in two languages | Renamed to one English convention | `column_mapping` |
 | `random_noise` | Dropped: no relationship with either target | EDA, feature selection notebook |
 | Empty, identifier or almost-constant columns (`customer_type`, `company_name`, `address`, `warehouse`, `commercial_zone`, `country_or_region`) and repeated location columns | Dropped | > 90% one value, or redundant |
-| Customer table `clientes.csv` (optional) | Joined on `customer_id`, left join, so no purchase is lost or duplicated. Only `commercial_region` is used (classification). `customer_since_year` is not used: tenure is already in the purchase row (`customer_tenure_days`). `street` is dropped (same information as the address) | 1,143 customers, one row each. `customer_since_year` is never later than the purchase year (0 of 6,534 rows), and the region does not change over time, so the table adds no future information |
+| Customer table `clientes.csv` (optional) | Joined on `customer_id`, left join, so no purchase is lost or duplicated (a duplicated customer stops the run). `commercial_region` was used by the earlier hand-picked classification list; the current 47 candidates use the purchase's own `postal_area` instead. `customer_since_year` is not used: tenure is already in the purchase row (`customer_tenure_days`). `street` is dropped (same information as the address) | 1,143 customers, one row each. `customer_since_year` is never later than the purchase year (0 of 6,534 rows), and the region does not change over time, so the table adds no future information |
 
 Rows are never removed from the Kaggle file: every row needs a prediction.
 
@@ -65,7 +66,7 @@ They use only the row itself, so they cannot leak information between rows (`add
 | `<col>_was_missing` | 1 when `days_since_previous_purchase`, `spend_365d` or `payment_type` was missing | Missingness is informative (EDA) |
 
 Switching the raw recency and gap columns to `recency_score` / `purchase_rate` raised ROC AUC from 0.7839 to
-0.7864 (regression unchanged). It replaced an earlier option that filled them with a "very long gap" of 3,650
+0.7864 (regression unchanged), measured with the earlier hand-picked feature list. It replaced an earlier option that filled them with a "very long gap" of 3,650
 days (+0.0007, 2 of 5 folds).
 
 ### Steps inside the pipeline
@@ -74,14 +75,17 @@ again on the training part of every fold and never sees validation rows.
 
 | Step | Choice | Why | Tested? |
 |---|---|---|---|
-| Extreme values | Winsorising at the 1st and 99th percentile of the training rows | Keeps every customer (high spenders are real) but limits the pull of a few extreme values | Chosen from the EDA, not compared |
+| Extreme values | Winsorising at the 1st and 99th percentile of the training rows | Keeps every customer (high spenders are real) but limits the pull of a few extreme values | Compared with no capping (20 Dec, earlier hand-picked list): no clear difference |
 | Skewed money columns | `log1p` before scaling (`log_features`) | Shipping, discounts and purchase values are strongly right-skewed | Chosen from the EDA |
-| Scaling | `RobustScaler` (median and IQR) | Not pulled by outliers; matters for the linear models and the KNN imputer, not for trees | Not compared: all runs use it |
-| Numeric gaps | Median | Simple and robust | Alternatives implemented (mean, KNN, iterative, random-forest imputation) |
+| Scaling | `RobustScaler` (median and IQR) | Not pulled by outliers; matters for the linear models and the KNN imputer, not for trees | Compared with none / standard / min-max (20 Dec, earlier hand-picked list): no difference for the tree models |
+| Numeric gaps | Median | Simple and robust | Compared with mean, KNN, iterative and random-forest imputation (20 Dec, earlier hand-picked list): none better in ≥ 4/5 folds for CatBoost or HGB |
 | Spend columns' gaps | KNN imputation, 5 neighbours (`knn_features`) | A missing spend is filled from customers with similar purchase history | Chosen from the EDA |
 | Column with no value in a fold | Filled with 0 (`keep_empty_features`) | In the earliest tuning fold `overdue_ratio` is empty; every fold keeps the same columns | Scores unchanged |
 | Categorical gaps | Own category "missing" | Missingness is informative | — |
-| Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Not compared: all runs use it |
+| Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Compared with one-hot, ordinal and count encoding (20 Dec, earlier hand-picked list): target was best for CatBoost |
+
+The 20 Dec comparisons of these steps were run on the earlier hand-picked feature lists, with CatBoost / HGB and the
+two closest models of each task; they were not repeated with the 47 candidates and the selection step.
 
 Order of the steps for each group of columns (`build_preprocessor`):
 
@@ -114,44 +118,73 @@ The 1st percentile of these columns is 0, so in practice only the top 1% is capp
 - **No leakage:** the limits are learned in `fit` on the training rows of each fold only (`Winsorizer` in
   `src/preprocessing.py`); validation, locked-test and Kaggle rows are clipped to those same limits.
 - **Only the inputs are capped, never the target:** the large spends the regression model must predict are kept.
-- **Effect on the final models:** small. Tree models (CatBoost, HGB) split on the order of the values, and capping
+- **Effect on the final models:** small. Tree models (oblique random forest, XGBoost) split on the order of the values, and capping
   only merges the top 1% into one value. It matters more for the linear models and for the distances of the KNN
   imputer, where one extreme value would dominate.
 
 ### Feature selection
-Done in `Notebooks/feature_selection.ipynb`, on the development folds only, with the model fixed so that only the
-features change. Each candidate is compared with its reference on the same folds with the corrected paired
-t-test (Nadeau & Bengio, 2003).
+No feature list is picked by hand. Both tasks start from the same **47 candidate features** (every raw and
+engineered column known at purchase time, `preprocessing` in `config.yaml`) plus the 3 missingness flags. A
+selection step **inside the pipeline** can then choose the columns; it is switched on only where it passes the rule
+below (regression, not classification). Because it is a pipeline step, it is fitted again on the training rows of
+every fold and never sees the validation rows; its size (`k`) is tuned together with the model.
 
-**Classification** (ROC AUC):
+The five methods of the course are implemented (`feature_selection.method`, `build_selector` in `src/model.py`):
 
-| Step | Columns | ROC AUC | Folds better |
+| Method | Type | What it keeps |
+|---|---|---|
+| `kbest_f` | filter | the `k` columns with the highest F statistic, each column on its own |
+| `kbest_mutual_info` | filter | the `k` columns with the highest mutual information |
+| `rfe` | wrapper | recursive feature elimination with a linear model, down to `k` columns |
+| `from_model` | embedded | random-forest importance above the mean or median |
+| `vote` | combined | columns chosen by at least `min_votes` of a random forest, gradient boosting and an L1 model |
+
+`Notebooks/feature_selection.ipynb` and `Notebooks/feature_selection_auto.ipynb` compare them with `k = 10`. The choice was made on 20 Dec 2026 with every
+method tuned (nested CV, `k` from 5 to 40), on the final model and the two closest models of each task
+(`results/grid_20261220.csv`). "Folds better" compares with the same model and all 47 candidates, no selection.
+
+**Classification** (ROC AUC, nested CV):
+
+| Method | CatBoost | Columns kept | Oblique RF | Random forest |
+|---|---|---|---|---|
+| none (all 47) | 0.7861 | 50 | **0.7878** | 0.7856 |
+| kbest_f | 0.7859 (2/5) | 32 | 0.7885 (3/5) | 0.7856 (2/5) |
+| kbest_mutual_info | 0.7854 (2/5) | 38 | 0.7829 (1/5) | 0.7849 (1/5) |
+| from_model | 0.7851 (3/5) | 14 | 0.7863 (3/5) | 0.7846 (3/5) |
+| rfe | 0.7810 (3/5) | 40 | 0.7839 (1/5) | 0.7783 (1/5) |
+| vote | 0.7801 (3/5) | – | 0.7846 (2/5) | 0.7848 (2/5) |
+
+The rule for switching a method on: it must beat "no selection" with the same model on the mean **and** in at
+least 4 of the 5 folds (counting folds alone would ignore how large each difference is). The model is then chosen by
+the best mean. `Notebooks/feature_selection_auto.ipynb` applies this rule to the table above and checks that
+`config.yaml` agrees.
+
+For classification no method passes it, for any of the three models, so **selection is off**. The closest is
+`kbest_f` with the oblique random forest (0.7885 vs 0.7878), better in only 3 of 5 folds: a tie, not a gain. With
+the fixed `k = 10` of the notebooks no method passes either.
+
+**Regression** (RMSE, nested CV, lower is better):
+
+| Method | XGBoost | Gradient boosting | HistGradientBoosting |
 |---|---|---|---|
-| Starting list | 32 | 0.7795 | – |
-| + engineered groups that helped alone (overdue ratio, frequency and monetary ratios, basket, month, day of week) | 44 | 0.7823 | 3/5 |
-| Location: `commercial_region` (about 30 levels) instead of `postal_area` (about 190) | 44 | 0.7827 | 4/5 |
-| − columns no better than a random-noise column in permutation importance | 26 | 0.7854 | – |
-| `recency_score` / `purchase_rate` instead of the raw columns | – | 0.7839 → 0.7864 | – |
-| − 6 engineered columns with no effect or no clear meaning (final list) | 33 | 0.7866 → 0.7877 | 5/5 |
+| none (all 47) | 2,097 | 2,085 | 2,115 |
+| **rfe** | **2,014** (4/5, k 38) | 2,035 (3/5) | 2,075 (3/5) |
+| vote | 2,050 (3/5) | 2,028 (4/5) | 2,073 (4/5) |
+| from_model | 2,075 (3/5) | 2,043 (4/5) | 2,102 (1/5) |
+| kbest_f | 2,076 (3/5) | 2,092 (2/5) | 2,086 (2/5) |
+| kbest_mutual_info | 2,079 (3/5) | 2,091 (2/5) | 2,099 (1/5) |
 
-**Regression** (RMSE, lower is better):
+For regression, selection helps: with about 2,800 returning customers and a very noisy target, fewer columns fit
+less noise. **XGBoost with `rfe`** passes the rule (better than XGBoost without selection on the mean and in 4 of
+5 folds) and has the lowest RMSE of all models (gradient boosting + vote and HGB + vote also pass). RFE
+keeps 38 of 50 columns and drops all 5 categorical columns, `prior_purchase_count`, `purchase_count_30d`,
+`purchase_dayofweek`, `margin_rate`, `current_vs_prior_mean`, `global_discount` and one missingness flag.
 
-| Step | Columns | RMSE | Folds better |
-|---|---|---|---|
-| Starting list | 32 | 2,187 | – |
-| + groups that lowered RMSE alone (basket, month, day of week, `spend_per_year`) | 40 | 2,066 | 5/5 |
-| − columns no better than the noise column | 17 | 1,939 | 5/5 |
-| − the three categorical columns (leave-one-group-out) | 14 | 1,955 → 1,927 | 4/5 (p = 0.38) |
-
-- `purchase_month` alone lowered RMSE by 74 and `spend_per_year` by 57 (5 of 5 folds each).
-- No location column helped regression.
-- With about 2,800 returning customers and a very noisy target, fewer columns fit less noise, so the two tasks
-  use different lists (`preprocessing.features.classification` / `.regression`).
-
-An automatic selector (`VoteSelector`: keeps the features chosen by at least 2 of a random forest, gradient
-boosting and an L1 model) is implemented inside the pipeline and can be switched on per task
-(`feature_selection.enabled`). It is off: the lists above were already chosen feature by feature with paired
-tests, and the selector runs on top of them.
+**Earlier approach, replaced.** Until 19 Dec the feature lists were chosen by hand (groups added one at a time, then columns removed when they were no better than a
+random-noise column in permutation importance). Those lists scored about the same for classification (AUC 0.7858
+with 33 columns) and better for regression (RMSE 1,947 with 14 columns and HGB). We replaced them because the
+selection is now automatic, uses the methods of the course and is re-fitted inside every fold; the cost is about
+3% RMSE in regression (2,014 vs 1,947).
 
 ---
 
@@ -182,8 +215,9 @@ that each Kaggle row gets the same prediction alone, in a shuffled order or with
 was shown to fail when the matching leak was planted on purpose.
 
 **Reproducibility.** Every random step has a fixed seed (`random_state: 42` in `config.yaml`: target encoder
-folds, models, tuning, feature selection), so a run with the same data and settings should give the same results.
-**TODO:** confirm by running `python main.py` twice with the final config and comparing `submission.csv`.
+folds, models, tuning, feature selection), so a run with the same data and settings gives the same results.
+Confirmed on 20 Dec 2026: re-running the 16 Dec configuration (hand-picked lists) gave the same fold scores to 10 decimal places
+(ROC AUC 0.7858140759, RMSE 1,947.1109902863), after the code clean-up of 19 Dec.
 
 ---
 
@@ -193,21 +227,23 @@ folds, models, tuning, feature selection), so a run with the same data and setti
 - **ROC AUC** is used to choose models and settings. It measures how well the model ranks returners above
   non-returners and does not depend on the threshold, so it is stable across folds.
 - **F1** is reported because Kaggle scores it, together with average precision and accuracy.
-- **Decision threshold: 0.42.** F1 rewards catching returners, and about 55–60% of customers return, so the best
-  cut is below 0.5. In the nested-CV run of the final model, the F1-best threshold of each fold was 0.46, 0.43,
-  0.39, 0.42 and 0.41; we use their median.
-  - F1 out-of-fold: 0.741 at 0.5, **0.753 at 0.42**.
-  - Honest F1, with each fold's threshold chosen on the other four folds: **0.753**, so choosing the threshold on
-    the same folds does not inflate F1.
-  - Locked test: 0.767 at 0.5, **0.795 at 0.42**.
-- The threshold is frozen in `config.yaml` together with the model settings. With tuning off, recomputing it
-  (`threshold: "auto"`) would use out-of-fold predictions of settings already chosen on those folds, which gave
-  0.46 and a lower locked-test F1 (0.778).
+- **Decision threshold: 0.48**, chosen in every run (`threshold: auto`). In the nested-CV run of the final model,
+  the F1-best threshold of each fold was 0.48, 0.51, 0.41, 0.48 and 0.47; we use their median. The F1 curve is flat
+  near its peak, so the median of the folds moves less between runs than one pooled maximum. About 55–60% of
+  customers return, so F1 rewards a cut that predicts slightly more returners than there are.
+  - F1 out-of-fold: 0.749 at 0.5, **0.751 at 0.48**.
+  - Honest F1, with each fold's threshold chosen on the other four folds: **0.750**, so choosing the threshold on
+    the same folds barely inflates F1.
+  - Locked test: 0.783 at 0.5, **0.787 at 0.48**.
+- Tuning is on in the final run, so the threshold is chosen again with the settings, on the nested-CV
+  out-of-fold predictions.
 
 ### Models compared
 
-All 11 algorithms were run on 11–12 Dec 2026 with the same features, the same 5 folds and tuning on (nested CV).
-Run reports: `results/run_classification_<run>.txt`.
+All 11 algorithms were run on 11–12 Dec 2026 with the same features, the same 5 folds and tuning on (nested CV),
+and again on 20 Dec with identical results. This comparison used the earlier hand-picked feature list (33
+columns); the three closest models were then compared again on the 47 candidates with every selection method
+(section 2), where the oblique random forest without selection came out best (section 7). Run reports: `results/run_classification_<run>.txt`.
 
 | Model | ROC AUC (nested CV, mean ± std) | F1 (out-of-fold) | Threshold | Train–val gap | ROC AUC, settings before tuning | Locked test ROC AUC / F1 |
 |---|---|---|---|---|---|---|
@@ -233,9 +269,9 @@ other models started from library-style starting values.
   probabilities.
 - The locked test was used only to confirm the choice, never to make it.
 
-### Random forest vs CatBoost
+### Random forest vs CatBoost (earlier hand-picked list)
 
-The two best models are tied on ROC AUC:
+With the earlier hand-picked list (33 columns), the two best models were tied on ROC AUC:
 
 | Fold | Random forest | CatBoost | CatBoost − RF |
 |---|---|---|---|
@@ -256,9 +292,10 @@ CatBoost wins 2 of 5 folds. The differences (±0.006) are far smaller than the v
 | Model size | 200 trees, depth up to 15 | **122 trees, depth 4** |
 | Std over folds | **0.026** | 0.029 |
 
-Both generalise equally well, but CatBoost does it with a much smaller model whose training score is almost the
-same as its validation score, so it is the safer choice for the later Kaggle period. The locked test agreed
-(ROC AUC 0.816 vs 0.810, F1 0.795 vs 0.777).
+Both generalised equally well, but CatBoost did it with a much smaller model whose training score was almost the
+same as its validation score, so it was the safer choice for the later Kaggle period. The locked test agreed
+(ROC AUC 0.816 vs 0.810, F1 0.795 vs 0.777). With the 47 candidates the comparison changes:
+see section 7.
 
 ### Tuning
 Optuna, 50 trials, scored on 3 inner time-ordered folds. It runs inside each outer fold (nested CV), so the
@@ -267,9 +304,10 @@ Search ranges were narrowed after a first round with wide ranges (28–29 Nov): 
 regularised settings, and the ones that chose large trees overfit. For example, random forest regression with
 depth 30 had a train–validation gap of +952 RMSE. A leaf needs at least about 20 rows, so it is never built on one
 customer's purchases. Ranges whose best value sat on an edge were widened instead.
-For the final run, the settings Optuna chose are written into `config.yaml` and tuning is switched off, so the
-run is fast and reproducible. Every model's tuned settings are kept there, ready to swap in; setting
-`tuning.enabled` to true repeats the search.
+Tuning stays on in the final run for both tasks; for regression the size of the selection step (`k`, 38 columns)
+is tuned together with the model. The settings it chose are also written into
+`config.yaml` (`model.<task>.params`); every random step is seeded, so the final run repeats the same search and
+gives the same settings.
 
 ---
 
@@ -283,19 +321,20 @@ run is fast and reproducible. Every model's tuned settings are kept there, ready
   classifier predicts will return. Negative predictions are set to 0. The full prediction file also gives
   `spend_if_returns` for every row and `expected_spend` = probability of returning × predicted spend.
 - **Target in euros, not log.** Predicting log(spend) and converting back gives roughly the median, which
-  under-predicts the large spenders: RMSE 2,178 vs 1,947.
+  under-predicts the large spenders: RMSE 2,178 vs 1,947 (tested with HGB on the earlier feature list).
 - **RMSE chooses the model; MAE and R² are reported.** RMSE weighs large errors more, and the large spenders
   are the customers the commercial team most needs to get right. MAE gives the typical error in euros, and R²
   the share of the variation explained; together the three are what the brief asks for on the test set.
 
 ### Models compared
 
-Run on 11–12 Dec 2026 with the same features and folds. EUR, CV on the 2,799 development returners; lower RMSE
-and MAE are better. Run reports: `results/run_regression_<run>.txt`.
+Run on 11–12 Dec 2026 with the same features and folds (the earlier hand-picked list of 14 columns), and again on
+20 Dec with identical results. EUR, CV on the 2,799 development returners; lower RMSE and MAE are better. Run
+reports: `results/run_regression_<run>.txt`.
 
 | Model | RMSE (CV, mean ± std) | MAE | R² | Train–val gap (RMSE) | RMSE, settings before tuning | Locked test RMSE / MAE / R² |
 |---|---|---|---|---|---|---|
-| **HistGradientBoosting, fixed settings** | **1,925 ± 239** | **1,220** | **0.383** | +538 | – | 2,317 / 1,193 / 0.463 |
+| HistGradientBoosting, fixed settings (earlier final model) | 1,925 ± 239 | 1,220 | 0.383 | +538 | – | 2,317 / 1,193 / 0.463 |
 | HistGradientBoosting, tuned (nested) | 1,947 ± 263 | 1,222 | 0.369 | +637 | 1,925 | 2,338 / 1,209 / 0.453 |
 | Gradient boosting | 1,954 ± 260 | 1,236 | 0.361 | +576 | 2,019 | 2,268 / 1,216 / 0.485 |
 | XGBoost | 1,961 ± 253 | 1,229 | 0.357 | +630 | 2,080 | 2,241 / 1,175 / 0.497 |
@@ -310,17 +349,28 @@ and MAE are better. Run reports: `results/run_regression_<run>.txt`.
 All rows except the first are tuned with nested CV. Ridge was only run with the earlier feature list
 (29 Nov: RMSE 2,369, the worst of all), as the linear baseline.
 
-- HGB is best on all three CV metrics, with or without tuning.
+- On this list HGB is best on all three CV metrics, with or without tuning.
 - The untuned decision tree (no depth limit) memorises its training rows: gap +2,593, validation RMSE 2,593,
   worse than the floor.
 - On the locked test CatBoost and XGBoost have a lower RMSE than HGB. We still choose by CV: differences of
   about ±50–100 RMSE on 506 customers are within the noise, and choosing on the locked test would turn it into
   a tuning set.
 
-**Final model:** HistGradientBoosting with the fixed settings (`max_iter 86, learning_rate 0.085,
-max_leaf_nodes 4, min_samples_leaf 59, l2_regularization 0.01`), from the 28 Nov tuning run. Its 1,925 is
-slightly optimistic, because those settings were chosen on the same folds; the honest estimate of the tuning
-procedure is the nested 1,947. Locked test (506 returning customers): RMSE 2,317, MAE 1,193, R² 0.46.
+With the hand-picked list HGB was best. Without it (47 candidates and a selection step, section 2), the three
+closest models were compared again and **XGBoost with RFE** had the lowest RMSE:
+
+| Model + selection (47 candidates, nested CV) | RMSE | MAE | R² | Locked test RMSE / MAE / R² |
+|---|---|---|---|---|
+| **XGBoost + rfe (k 38)** | **2,014 ± 228** | **1,289** | **0.324** | 2,204 / 1,160 / 0.514 |
+| Gradient boosting + vote | 2,028 | 1,285 | 0.316 | |
+| HistGradientBoosting + vote | 2,073 | 1,296 | 0.289 | |
+| XGBoost, no selection | 2,097 | 1,328 | 0.276 | |
+
+**Final model:** XGBoost with RFE, both tuned together (`n_estimators 265, learning_rate 0.063, max_depth 1,
+min_child_weight 52.8, subsample 0.91, colsample_bytree 0.57, reg_lambda 1.10, reg_alpha 2.09`, 38 columns).
+Depth-1 trees: each tree uses one column, so the model is a sum of one-column effects, which suits the small and
+noisy regression set. The locked test (506 returning customers) agrees with the choice: RMSE 2,204, MAE 1,160,
+R² 0.51, better than the earlier HGB (2,317 / 1,193 / 0.46); it was not used to choose.
 
 ---
 
@@ -330,18 +380,19 @@ Every option below is still in the code and can be switched on in `config.yaml`,
 
 | Test | Task | Result | Decision |
 |---|---|---|---|
-| Log-transformed spend target (`log_target`) | Regression | RMSE 2,178 vs 1,947: converting back from the log gives roughly the median and under-predicts large spenders | Off |
-| Recency weights: recent purchases count more, weight halves every 4 / 2 / 1 years (`recency_weights`) | Regression | RMSE 1,941 / 1,943 / 1,967 vs 1,925 without | Off |
-| Sliding training window: train only on the last 4 or 6 years, in the folds and in the final model (`cv.max_train_years`, 15 Dec) | Classification | Nested ROC AUC 0.785 (4 y) / 0.785 (6 y) vs 0.786 (all years); honest F1 0.747 / 0.751 vs 0.753; train–val gap +0.029 / +0.023 vs +0.013; locked test F1 0.784 / 0.789 vs 0.795 | All years |
-| Same | Regression | Fixed settings: RMSE 1,958 (4 y) / 1,928 (6 y) vs 1,925 (all years). Tuned (nested): 1,988 / 1,936 vs 1,947. Locked test RMSE 2,255 (4 y) was lower, but the locked test is not used to choose | All years |
-| Re-tuning the regression model (11 and 15 Dec) | Regression | Nested RMSE 1,947 vs 1,925 with the fixed settings; tuning was about 200 RMSE optimistic on its inner folds for every model | Fixed settings |
-| Correcting the mean bias of the spend predictions | Regression | Gain below 1% | Not used |
-| "Very long gap" fill (3,650 days) for customers without history | Classification | +0.0007 ROC AUC, 2 of 5 folds | Replaced by `recency_score` / `purchase_rate` |
-| `postal_area`, `island`, domestic flag or no location | Classification | All below `commercial_region` | `commercial_region` |
-| Any location column | Regression | None lowered RMSE | No location |
-| `is_first_purchase`, `has_shipping`, `has_discount`, `margin_rate`, `purchases_per_year`, ratio columns, `purchase_dayofweek` | Classification | No gain (identical score, or no better than noise); removing the 6 engineered ones raised ROC AUC 0.7866 → 0.7877 | Dropped |
-| Categorical columns (`payment_type`, `transport_method`, `document_series`) | Regression | RMSE 1,955 with them, 1,927 without (4 of 5 folds) | Dropped |
-| Automatic feature selection (`VoteSelector`) | Both | Implemented and tunable (`select__min_votes`) | Off; selection done in the notebook |
+| Encoders: one-hot, ordinal, count instead of target (20 Dec, tuned, nested CV, earlier hand-picked list) | Classification | CatBoost ROC AUC −0.0015 / −0.0038 / −0.0024; other models within ±0.002 | Target |
+| Same | Regression | No change (the hand-picked list had no categorical column) | Target |
+| Scalers: none, standard, min-max instead of robust (20 Dec, earlier hand-picked list) | Both | No difference for the tree models (CatBoost ±0.0005; regression ±6 RMSE): splits depend only on the order of values | Robust (kept for the linear models and the KNN imputer) |
+| Imputers: mean, KNN, iterative, random forest instead of median (20 Dec, earlier hand-picked list; the last two with 20 trials) | Both | KNN helped 4 of 6 models slightly (+0.001–0.002 AUC; −6 to −15 RMSE) but not CatBoost (3/5 folds) or HGB (2/5) | Median |
+| No outlier capping (20 Dec, earlier hand-picked list) | Both | CatBoost −0.0011 AUC; regression −3 to −5 RMSE in 1–3 of 5 folds | Winsorising |
+| Log-transformed spend target (`log_target`) | Regression | HGB, earlier hand-picked list: RMSE 2,178 vs 1,947: converting back from the log gives roughly the median and under-predicts large spenders | Off |
+| Recency weights: recent purchases count more, weight halves every 4 / 2 / 1 years (`recency_weights`) | Regression | RMSE 1,941 / 1,943 / 1,967 vs 1,925 without (HGB, earlier hand-picked list, 3 Dec) | Off |
+| Sliding training window: train only on the last 4 or 6 years, in the folds and in the final model (`cv.max_train_years`, 15 and 20 Dec, earlier hand-picked list) | Classification | ROC AUC 0.786 / 0.785 vs 0.786 (CatBoost); the other models within ±0.001; never better in ≥ 4/5 folds | All years |
+| Same | Regression | HGB +41 / −11 RMSE (0/5 and 1/5 folds); XGBoost −3 / −3 | All years |
+| Correcting the mean bias of the spend predictions | Regression | HGB, earlier hand-picked list: gain below 1% | Not used |
+| "Very long gap" fill (3,650 days) for customers without history | Classification | Earlier hand-picked list: +0.0007 ROC AUC, 2 of 5 folds | Replaced by `recency_score` / `purchase_rate` |
+| Feature lists chosen by hand (until 19 Dec) | Both | Classification AUC 0.7858 (33 columns), regression RMSE 1,947 (14 columns) | Replaced by the 47 candidates and a selection step in the pipeline where it passes the rule (section 2) |
+| Feature selection methods | Both | See section 2: classification none passes the rule (best `kbest_f`, 3/5 folds); regression `rfe` passes (4/5) | Classification off; regression `rfe` |
 
 ---
 
@@ -349,35 +400,55 @@ Every option below is still in the code and can be switched on in `config.yaml`,
 
 ### The three best models per task (cross-validation)
 
-| Task | Rank | Model | CV score | Locked test |
+| Task | Rank | Model | CV score (nested) | Locked test |
 |---|---|---|---|---|
-| Classification | 1 | CatBoost | ROC AUC 0.786 ± 0.029, F1 0.753 | ROC AUC 0.816, F1 0.795 |
-| | 1 (tie) | Random forest | ROC AUC 0.786 ± 0.026, F1 0.752 | ROC AUC 0.810, F1 0.777 |
-| | 3 | Oblique random forest | ROC AUC 0.785 ± 0.027, F1 0.753 | ROC AUC 0.811, F1 0.780 |
-| Regression | 1 | HistGradientBoosting | RMSE 1,925 ± 239, MAE 1,220, R² 0.383 | RMSE 2,317, MAE 1,193, R² 0.463 |
-| | 2 | Gradient boosting | RMSE 1,954 ± 260, MAE 1,236, R² 0.361 | RMSE 2,268, MAE 1,216, R² 0.485 |
-| | 3 | XGBoost | RMSE 1,961 ± 253, MAE 1,229, R² 0.357 | RMSE 2,241, MAE 1,175, R² 0.497 |
+| Classification | 1 | **Oblique random forest, no selection** | ROC AUC 0.788 ± 0.026, F1 0.751 | ROC AUC 0.812, F1 0.787 |
+| | 2 | CatBoost, no selection | ROC AUC 0.786 ± 0.028, F1 0.749 | ROC AUC 0.815, F1 0.784 |
+| | 3 | Random forest, no selection | ROC AUC 0.786 ± 0.027, F1 0.751 | ROC AUC 0.811, F1 0.787 |
+| Regression | 1 | **XGBoost + rfe** | RMSE 2,014 ± 228, MAE 1,289, R² 0.324 | RMSE 2,204, MAE 1,160, R² 0.514 |
+| | 2 | Gradient boosting + vote | RMSE 2,028, MAE 1,285, R² 0.316 | – |
+| | 3 | HistGradientBoosting + vote | RMSE 2,073, MAE 1,296, R² 0.289 | – |
+
+Setups with a selection method that did not pass the rule are not ranked (oblique random forest + `kbest_f` had
+ROC AUC 0.789, see section 2).
+
+**Oblique random forest vs CatBoost** (47 candidates, no selection):
+
+| Fold | Oblique RF | CatBoost | Difference |
+|---|---|---|---|
+| 1 | 0.784 | 0.790 | −0.006 |
+| 2 | 0.805 | 0.803 | +0.002 |
+| 3 | 0.748 | 0.739 | +0.009 |
+| 4 | 0.816 | 0.811 | +0.005 |
+| 5 | 0.786 | 0.787 | −0.001 |
+| **Mean** | **0.788** | **0.786** | **+0.002 (3/5)** |
+
+The model is chosen by the best mean, so the oblique random forest. The difference is small next to the variation
+between folds. What it costs: a slightly larger train–validation gap (+0.059 vs +0.052), a lower recall on first
+purchases (0.22 vs 0.36, 332 rows), and SHAP has to use its model-agnostic explainer (slower, approximate) instead
+of the exact tree explainer.
 
 ### Final models
 
 | | Classification | Regression |
 |---|---|---|
-| Model | CatBoost | HistGradientBoosting |
-| Settings (`config.yaml`) | `iterations 122, learning_rate 0.0196, depth 4, l2_leaf_reg 7.39` | `max_iter 86, learning_rate 0.085, max_leaf_nodes 4, min_samples_leaf 59, l2_regularization 0.01` |
-| Where the settings come from | Nested-CV tuning, 12 Dec 2026 | Tuning run of 28 Nov 2026 |
-| Decision threshold | 0.42 (frozen) | – |
+| Model | Oblique random forest | XGBoost |
+| Feature selection (in the pipeline) | None: all 50 columns | `rfe` (linear model): 38 of 50 columns |
+| Settings (`config.yaml`) | 200 trees; each tree on its own random projection of the columns onto 12 directions; `max_depth 10, min_samples_leaf 24` | `n_estimators 265, learning_rate 0.063, max_depth 1, min_child_weight 52.8, subsample 0.91, colsample_bytree 0.57, reg_lambda 1.10, reg_alpha 2.09` |
+| Where the settings come from | Tuning on all development rows (run 20261220_031647) | Tuning on all development rows (run 20261220_060056) |
+| Decision threshold | 0.48 (median of the folds' F1-best thresholds) | – |
+| Preprocessing | target encoder, robust scaler, median + KNN imputation, winsorising | same |
 | Training window | All years | All years |
-| Honest CV estimate | ROC AUC 0.786, F1 0.753 | RMSE 1,947 (nested); 1,925 with the fixed settings |
-| Train–validation gap | +0.013 | +538 |
-| Locked test | ROC AUC 0.816, F1 0.795 | RMSE 2,317, MAE 1,193, R² 0.463 |
-| Why | Tied with random forest on ROC AUC; best F1, much smaller gap and model | Best on RMSE, MAE and R²; tuning did not beat these settings |
+| Honest CV estimate (nested) | ROC AUC 0.788, F1 0.751 (honest 0.750) | RMSE 2,014, MAE 1,289, R² 0.324 |
+| Train–validation gap | +0.059 | +574 |
+| Locked test | ROC AUC 0.812, F1 0.787 | RMSE 2,204, MAE 1,160, R² 0.514 |
+| Why | Best ROC AUC without selection; no selection method passes the rule | `rfe` passes the rule; lowest RMSE of every model and selection method |
 
-The settings and the threshold are frozen in `config.yaml` and tuning is off in the final run, so
-`python main.py` is fast and reproducible. After the run, both models are refit on every labelled row, the
-locked rows included.
+Tuning is on in the final run and every random step is seeded, so `python main.py` repeats the same choices.
+After the run, both models are refit on every labelled row, the locked rows included.
 
-**TODO:** add the Kaggle score of the final submission (the earlier submission at threshold 0.42 scored F1 0.806
-on the public leaderboard).
+**TODO:** add the Kaggle score of the final submission (the earlier submission, hand-picked features and
+threshold 0.42, scored F1 0.806 on the public leaderboard).
 
 ---
 
@@ -390,55 +461,58 @@ Every run report measures overfitting in three ways:
   outer folds;
 - the **locked test**: the final check on the most recent rows, never seen.
 
-Numbers below are from the final models: CatBoost (nested CV, 12 Dec) and HGB regression (fixed settings).
+Numbers below are from the final models (nested CV, 20 Dec): oblique random forest without selection and XGBoost + rfe.
 
-### Classification: no meaningful overfitting
+### Classification: a small gap
 
 | Fold | Train AUC | Validation AUC | Gap |
 |---|---|---|---|
-| 1 | 0.796 | 0.783 | 0.013 |
-| 2 | 0.807 | 0.791 | 0.016 |
-| 3 | 0.794 | 0.740 | 0.054 |
-| 4 | 0.800 | 0.818 | −0.018 |
-| 5 | 0.796 | 0.797 | −0.001 |
-| **Mean** | | **0.786** | **+0.013** |
+| 1 | 0.799 | 0.784 | 0.015 |
+| 2 | 0.827 | 0.805 | 0.022 |
+| 3 | 0.834 | 0.748 | 0.086 |
+| 4 | 0.905 | 0.816 | 0.089 |
+| 5 | 0.867 | 0.786 | 0.081 |
+| **Mean** | | **0.788** | **+0.059** |
 
-The model scores almost the same on the rows it trained on and on the next period. On the locked test it reaches
-AUC 0.816, higher than in CV. Fold 3 is a harder period for the model rather than overfitting: its training
-score is as high as in the other folds.
-With CatBoost's starting values (`iterations 300, depth 6`) the gap was +0.164 (train AUC 0.91–0.96): tuning
-chose shallower trees and fewer iterations, which removed the gap and raised validation AUC from 0.765 to 0.786.
-The tuning itself did not overfit: its inner-fold score (0.756) was lower than the outer-fold score (0.786).
+- The model scores a little higher on the rows it trained on than on the next period (+0.06 on average), a bit
+  more than CatBoost (+0.052), because its trees are deeper (depth up to 10). The validation score is the best of
+  the models, so the extra fit is not hurting the next period.
+- On the locked test the model reaches ROC AUC 0.812, higher than in CV. Fold 3 is a harder period rather than
+  overfitting: its training score is as high as in the other folds.
+- The tuning did not overfit: its inner-fold score (0.762) was lower than the outer-fold score (0.788).
 
 ### Regression: a moderate gap, explained by the noisy target
 
 | Fold | Train RMSE | Validation RMSE | Gap |
 |---|---|---|---|
-| 1 | 1,172 | 2,006 | 833 |
-| 2 | 1,350 | 2,151 | 801 |
-| 3 | 1,440 | 1,517 | 77 |
-| 4 | 1,467 | 1,985 | 518 |
-| 5 | 1,507 | 1,966 | 459 |
-| **Mean** | | **1,925** | **+538** |
+| 1 | 1,309 | 2,107 | 798 |
+| 2 | 1,349 | 2,174 | 825 |
+| 3 | 1,339 | 1,623 | 284 |
+| 4 | 1,627 | 2,157 | 530 |
+| 5 | 1,576 | 2,010 | 434 |
+| **Mean** | | **2,014** | **+574** |
 
-- The gap shrinks as the training set grows (833 in fold 1, 459 in fold 5), so it comes mostly from too little
+- The gap is largest in the first two folds, which train on the fewest rows, so it comes mostly from too little
   data. The final model is trained on every labelled row.
 - Spend is very noisy: a few customers spend much more than the rest, so some gap cannot be avoided. The
   validation RMSE stays far below the floor of 2,557 (predicting the mean).
-- On the locked test the RMSE is higher (2,317) but R² is better (0.46 vs 0.38 in CV): the spend in that period
-  is more spread out, and the model explains it as well as before. That is not a sign of overfitting.
+- On the locked test the RMSE is higher (2,204) but R² is better (0.51 vs 0.32 in CV): the spend in that period
+  is more spread out, and the model explains it well. That is not a sign of overfitting.
+- Tuning was optimistic on its inner folds (1,774 vs 2,014 on the outer folds), as for every regression model; the
+  nested score is the one reported.
 
 ### What we did against it
-- **Small, regularised trees:** CatBoost with depth 4 and a strong L2 penalty; HGB regression with at most 4
-  leaves and at least 59 customers per leaf. Untuned forests had an AUC gap of about +0.2, and random forest
+- **Regularised trees:** the oblique random forest's trees need at least 24 rows per leaf and average 200 trees;
+  XGBoost regression with
+  depth-1 trees, at least 53 units of weight per leaf and L1 / L2 penalties. Untuned forests had an AUC gap of about +0.2, and random forest
   regression with depth 30 had an RMSE gap of +952 or more.
 - **Narrower search ranges** towards small trees, after the first tuning round showed that large trees overfit.
-- **No re-tuning of the regression model:** for regression Optuna overfit its inner folds. Its inner score was
-  about 190–290 RMSE more optimistic than the outer folds for every model, and tuned HGB (1,947) did not beat the
-  fixed settings (1,925).
-- **Fewer features for regression:** 14 instead of 32, so there is less noise to fit.
+- **Nested CV for every reported score:** for regression Optuna's inner score was about 190–290 RMSE more
+  optimistic than the outer folds for every model, so only the nested scores are reported and compared.
+- **Feature selection inside the pipeline:** regression keeps 38 of 50 columns (RFE), which lowered RMSE from
+  2,097 to 2,014; selecting inside each fold keeps the estimate honest.
 - **Shorter training windows were rejected** partly because they raised the gap (classification +0.013 → +0.029
-  with 4 years).
+  with 4 years, 15 Dec, earlier hand-picked list).
 
 ---
 
@@ -463,14 +537,18 @@ We used three methods to understand the models' predictions:
 - **SHAP:** identifies the most influential features overall and explains individual predictions.
 - **LIME:** provides a second explanation for individual classification predictions.
 
-### Classification — CatBoost
+**TODO:** the explanations below are from the earlier models (hand-picked features, CatBoost and HGB). The
+oblique random forest is not a plain tree model, so SHAP uses its model-agnostic explainer. Run
+`python -m src.explanation` after the final run and update this section with the new rankings and customers.
+
+### Classification — CatBoost (earlier model)
 
 - `purchase_count_365d` and `purchase_rate` were the most important features in both SHAP and permutation importance.
 - Customer 1587 had a 25.8% probability of returning, with purchase frequency and previous purchases contributing negatively.
 - Customer 4744 had a 96.7% probability of returning, with the same features contributing positively.
 - LIME identified similar features, but its fidelity R² was 0.27 and 0.52, so its explanations should be interpreted with caution.
 
-### Regression — HistGradientBoosting
+### Regression — HistGradientBoosting (earlier model)
 
 - `spend_per_year` was the most important feature in both methods, followed by recent spending and previous purchase values.
 - Customer 6421 had a predicted spend of €358, mainly reduced by annual spending and previous purchase values.
@@ -483,17 +561,19 @@ Plots and rankings are saved in `results/shap/`.
 ---
 
 ## Known limitations
-- The ranges, features and models were compared on the same CV folds. The locked test is the independent check.
-- The fixed settings of the final HGB regression model come from an earlier tuning run on those same folds, so
-  its CV RMSE (1,925) is slightly optimistic; the nested estimate is 1,947.
-- The classifier is much weaker for first purchases (out-of-fold AUC 0.58 on 332 rows) than for returning
-  customers (0.78): most features describe purchase history, which a first-time customer does not have.
+- The ranges, features and models were compared on the same CV folds (135 tuned runs on 20 Dec). The best of many
+  options is slightly optimistic; the locked test is the independent check.
+- The models were first compared on the earlier hand-picked feature list; only the three closest models per task
+  were compared again with the 47 candidates and every selection method.
+- The encoder, scaler, imputer, outlier and training-window comparisons (20 Dec) also used the hand-picked lists;
+  they were not repeated with the 47 candidates and the selection step.
+- The classifier is much weaker for first purchases (out-of-fold AUC 0.59 on 332 rows, recall 0.22) than for
+  returning customers (AUC 0.79): most features describe purchase history, which a first-time customer does not have.
 - In the earliest outer fold, tuning's first inner fold trains on only 45 rows (3 days of July 2015), so the
-  tuning inside that fold is noisier. The final settings come from tuning on all development rows, where every
-  inner fold has at least 1,126 rows. A larger first training block would remove this, at the cost of smaller
-  validation blocks.
+  tuning inside that fold is noisier. The final settings come from tuning on all development
+  rows, where every inner fold has at least 1,126 rows.
 - LightGBM's `subsample` was in its search space but has no effect without `subsample_freq`, so its row sampling
   was not really tuned.
-- The encoder (target) and scaler (robust) were chosen by reasoning, not compared in runs.
+- The slow imputers (iterative, random forest) were compared with 20 tuning trials instead of 50.
 - Results vary noticeably between folds (AUC std 0.03, RMSE std about 240), so differences below that are not
   meaningful.
