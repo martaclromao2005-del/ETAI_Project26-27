@@ -3,6 +3,7 @@ Model construction for both tasks: the model alone (`build_model`), the feature-
 one of five methods, `VoteSelector` among them) and preprocessing + selection + model as one estimator
 (`build_pipeline`).
 """
+import warnings
 from functools import partial
 
 import numpy as np
@@ -24,6 +25,14 @@ from sklearn.random_projection import SparseRandomProjection
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 from src.preprocessing import build_preprocessor
+
+# The F-test selector (kbest_f) warns when a column is constant: in the earliest tuning fold (about 45 rows) many
+# columns have one value, their F score is undefined (0 / 0) and SelectKBest ranks them last. Expected and harmless,
+# so only these two messages from scikit-learn's feature selection are hidden; every other warning still shows.
+warnings.filterwarnings("ignore", message=r"Features .* are constant", category=UserWarning,
+                        module=r"sklearn\.feature_selection")
+warnings.filterwarnings("ignore", message="invalid value encountered in divide", category=RuntimeWarning,
+                        module=r"sklearn\.feature_selection")
 
 
 # --------------------------------------------------------------------------------------------------------------
