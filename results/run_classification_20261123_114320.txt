@@ -1,0 +1,110 @@
+Run: classification_20261123_114320  (task: classification)
+Model: hist_gradient_boosting  params={'max_iter': 300, 'learning_rate': 0.05, 'max_leaf_nodes': 31, 'random_state': 42}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: off
+Tuning: Optuna, 30 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'max_iter': 300, 'learning_rate': 0.05, 'max_leaf_nodes': 31, 'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation   gap  roc_auc  average_precision    f1  accuracy
+    1  0.984       0.751 0.233    0.751              0.819 0.750     0.700
+    2  0.992       0.763 0.229    0.763              0.814 0.727     0.705
+    3  0.989       0.733 0.256    0.733              0.815 0.696     0.669
+    4  0.979       0.759 0.220    0.759              0.810 0.705     0.690
+    5  0.972       0.763 0.209    0.763              0.793 0.697     0.673
+
+                   mean   std
+roc_auc           0.754 0.013
+average_precision 0.810 0.010
+f1                0.715 0.023
+accuracy          0.687 0.016
+
+roc_auc: train-validation gap mean = +0.229
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation   gap  roc_auc  average_precision    f1  accuracy  inner_best  model__max_iter  model__learning_rate  model__max_leaf_nodes  model__min_samples_leaf  model__l2_regularization
+    1  0.984       0.725 0.259    0.725              0.786 0.733     0.679       0.665              217                 0.304                     21                       13                     0.000
+    2  0.800       0.785 0.015    0.785              0.827 0.726     0.704       0.751              263                 0.031                      2                       44                     0.010
+    3  0.836       0.737 0.099    0.737              0.821 0.706     0.664       0.771               54                 0.097                      9                      175                     0.035
+    4  0.815       0.809 0.006    0.809              0.843 0.735     0.718       0.771              324                 0.014                      6                       56                     0.000
+    5  0.786       0.782 0.004    0.782              0.814 0.704     0.688       0.784              126                 0.012                      4                       20                     0.000
+
+                   mean   std
+roc_auc           0.768 0.035
+average_precision 0.818 0.021
+f1                0.721 0.015
+accuracy          0.691 0.021
+
+roc_auc: train-validation gap mean = +0.077
+
+Tuning on the whole development set (30 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__max_iter': 59, 'model__learning_rate': 0.03598050911130817, 'model__max_leaf_nodes': 8, 'model__min_samples_leaf': 41, 'model__l2_regularization': 3.1513475928652514e-06}
+Best mean CV score:   0.781  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__l2_regularization  model__learning_rate  model__max_iter  model__max_leaf_nodes  model__min_samples_leaf   std
+    17         0.781                     0.000                 0.036               59                      8                       41 0.012
+    22         0.780                     0.001                 0.029               63                      5                       31 0.012
+    29         0.780                     0.000                 0.039               56                      4                       40 0.016
+     4         0.780                     0.002                 0.017              155                      4                       18 0.019
+     3         0.779                     0.000                 0.033               43                     11                       23 0.015
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.748
+  honest score on the outer folds (validation)     mean = 0.768
+  optimism = -0.019   -> report the honest one
+
+Out-of-fold predictions, development set (threshold 0.5):
+
+        predicted 0  predicted 1
+true 0         1291          693
+true 1          677         1768
+
+              precision    recall  f1-score   support
+
+           0       0.66      0.65      0.65      1984
+           1       0.72      0.72      0.72      2445
+
+    accuracy                           0.69      4429
+   macro avg       0.69      0.69      0.69      4429
+weighted avg       0.69      0.69      0.69      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.753  recall=0.74  FPR=0.37
+  1          n=332    base rate=0.27  AUC=0.579  recall=0.29  FPR=0.20
+
+Final model: hist_gradient_boosting refit on all 5312 development rows.
+
+Locked test set (988 rows, threshold 0.5): ROC AUC = 0.813  average precision = 0.870  F1 = 0.778  accuracy = 0.744
+
+Confusion matrix and report (threshold 0.5):
+
+        predicted 0  predicted 1
+true 0          291          109
+true 1          144          444
+
+              precision    recall  f1-score   support
+
+           0       0.67      0.73      0.70       400
+           1       0.80      0.76      0.78       588
+
+    accuracy                           0.74       988
+   macro avg       0.74      0.74      0.74       988
+weighted avg       0.75      0.74      0.75       988
+
+
+Scoreboard:
+            run                  model  tuned feature_selection  roc_auc   std  untuned  floor
+20261123_113709 hist_gradient_boosting   True       min_votes 2    0.778 0.026    0.750  0.500
+20261117_170532 hist_gradient_boosting   True       min_votes 2    0.775 0.026    0.746  0.500
+20261123_114320 hist_gradient_boosting   True               off    0.768 0.035    0.754  0.500

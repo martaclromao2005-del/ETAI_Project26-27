@@ -1,0 +1,121 @@
+Run: classification_20261220_003037  (task: classification)
+Model: lightgbm  params={'n_estimators': 76, 'learning_rate': 0.0179, 'num_leaves': 8, 'min_child_samples': 8, 'subsample': 0.8166, 'colsample_bytree': 0.6591, 'reg_lambda': 1.829, 'random_state': 42, 'n_jobs': -1, 'verbose': -1}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'n_estimators': 76, 'learning_rate': 0.0179, 'num_leaves': 8, 'min_child_samples': 8, 'subsample': 0.8166, 'colsample_bytree': 0.6591, 'reg_lambda': 1.829, 'random_state': 42, 'n_jobs': -1, 'verbose': -1}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.828       0.774  0.054    0.774              0.848 0.769     0.699
+    2  0.819       0.790  0.029    0.790              0.828 0.747     0.694
+    3  0.810       0.746  0.064    0.746              0.826 0.740     0.686
+    4  0.803       0.818 -0.015    0.818              0.847 0.758     0.736
+    5  0.805       0.795  0.010    0.795              0.821 0.733     0.711
+
+                   mean   std
+roc_auc           0.785 0.027
+average_precision 0.834 0.013
+f1                0.749 0.014
+accuracy          0.705 0.020
+
+roc_auc: train-validation gap mean = +0.028
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy  inner_best  model__n_estimators  model__learning_rate  model__num_leaves  model__min_child_samples  model__subsample  model__colsample_bytree  model__reg_lambda
+    1  0.961       0.750  0.211    0.750              0.833 0.753     0.696       0.679                  117                 0.040                 42                         9             0.922                    0.845              1.859
+    2  0.820       0.795  0.025    0.795              0.836 0.733     0.690       0.749                  138                 0.022                  5                        20             0.792                    0.654              0.044
+    3  0.810       0.741  0.069    0.741              0.824 0.724     0.671       0.770                  120                 0.026                  5                        90             0.553                    0.809              6.819
+    4  0.807       0.818 -0.012    0.818              0.850 0.747     0.733       0.779                  141                 0.027                  5                        28             0.592                    0.540              2.100
+    5  0.811       0.794  0.016    0.794              0.821 0.731     0.711       0.787                   95                 0.019                  9                        45             0.588                    0.511              9.461
+
+                   mean   std
+roc_auc           0.780 0.033
+average_precision 0.833 0.011
+f1                0.737 0.012
+accuracy          0.700 0.023
+
+roc_auc: train-validation gap mean = +0.062
+
+Tuning on the whole development set (50 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__n_estimators': 76, 'model__learning_rate': 0.0179035936031153, 'model__num_leaves': 8, 'model__min_child_samples': 8, 'model__subsample': 0.8166124651267131, 'model__colsample_bytree': 0.6590932414701178, 'model__reg_lambda': 1.8289941952605264}
+Best mean CV score:   0.786  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__colsample_bytree  model__learning_rate  model__min_child_samples  model__n_estimators  model__num_leaves  model__reg_lambda  model__subsample   std
+    37         0.786                    0.659                 0.018                         8                   76                  8              1.829             0.817 0.014
+    45         0.786                    0.621                 0.016                         8                   56                  7              0.953             0.842 0.013
+    22         0.786                    0.590                 0.011                        28                  117                  9              2.917             0.858 0.013
+    15         0.786                    0.720                 0.015                         9                   91                  8              0.398             0.809 0.012
+    41         0.786                    0.661                 0.018                        11                   57                  7              2.543             0.810 0.014
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.753
+  honest score on the outer folds (validation)     mean = 0.780
+  optimism = -0.027   -> report the honest one
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.737   predicted positive = 59.0%
+  threshold 0.45:  F1 = 0.747   predicted positive = 66.4%   <- used
+  best threshold per fold: 0.37, 0.43, 0.45, 0.49, 0.45   (median 0.45, pooled 0.43)
+  honest F1 (each fold's threshold chosen on the other folds): 0.746
+
+Out-of-fold predictions, development set (threshold 0.45):
+
+        predicted 0  predicted 1
+true 0         1055          929
+true 1          433         2012
+
+              precision    recall  f1-score   support
+
+           0       0.71      0.53      0.61      1984
+           1       0.68      0.82      0.75      2445
+
+    accuracy                           0.69      4429
+   macro avg       0.70      0.68      0.68      4429
+weighted avg       0.70      0.69      0.68      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.779  recall=0.84  FPR=0.48
+  1          n=332    base rate=0.27  AUC=0.553  recall=0.48  FPR=0.36
+
+Final model: lightgbm refit on 5312 development rows (all years).
+
+Locked test set (988 rows, threshold 0.45): ROC AUC = 0.808  average precision = 0.866  F1 = 0.789  accuracy = 0.729
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.771   predicted positive = 59.7%
+  threshold 0.45:  F1 = 0.789   predicted positive = 69.0%   <- used
+
+Confusion matrix and report (threshold 0.45):
+
+        predicted 0  predicted 1
+true 0          219          181
+true 1           87          501
+
+              precision    recall  f1-score   support
+
+           0       0.72      0.55      0.62       400
+           1       0.73      0.85      0.79       588
+
+    accuracy                           0.73       988
+   macro avg       0.73      0.70      0.70       988
+weighted avg       0.73      0.73      0.72       988
+
+
+Scoreboard:
+            run    model  tuned feature_selection recency_weights train_window  roc_auc   std  untuned  floor    f1  f1_floor  threshold
+20261220_003037 lightgbm   True               off             off          all    0.780 0.033    0.785  0.500 0.747     0.711      0.450

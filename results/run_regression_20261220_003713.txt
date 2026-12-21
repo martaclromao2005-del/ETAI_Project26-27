@@ -1,0 +1,82 @@
+Run: regression_20261220_003713  (task: regression)
+Model: random_forest  params={'n_estimators': 200, 'max_depth': 11, 'min_samples_leaf': 12, 'max_features': 0.33, 'random_state': 42, 'n_jobs': -1}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'n_estimators': 200, 'max_depth': 11, 'min_samples_leaf': 12, 'max_features': 0.33, 'random_state': 42, 'n_jobs': -1}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2
+    1 -1206.384   -2022.697 816.314                    -2022.697                -1251.314 0.125
+    2 -1327.451   -2186.501 859.049                    -2186.501                -1373.833 0.302
+    3 -1359.642   -1544.170 184.528                    -1544.170                -1068.195 0.397
+    4 -1391.322   -2139.315 747.992                    -2139.315                -1298.756 0.474
+    5 -1412.386   -1971.590 559.204                    -1971.590                -1114.679 0.483
+
+                                 mean     std
+neg_root_mean_squared_error -1972.855 254.760
+neg_mean_absolute_error     -1221.355 127.451
+r2                              0.356   0.148
+
+neg_root_mean_squared_error: train-validation gap mean = +633.417
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2  inner_best  model__max_depth  model__min_samples_leaf model__max_features
+    1 -1308.271   -2060.142 751.871                    -2060.142                -1278.436 0.092   -1511.860                 7                       21                sqrt
+    2 -1350.766   -2177.926 827.160                    -2177.926                -1373.378 0.308   -1660.809                14                       14               0.330
+    3 -1356.609   -1540.357 183.747                    -1540.357                -1067.710 0.400   -1786.258                 8                       10               0.330
+    4 -1311.146   -2144.966 833.820                    -2144.966                -1298.386 0.471   -1924.580                13                       11               0.500
+    5 -1302.120   -1982.455 680.335                    -1982.455                -1125.741 0.477   -1982.772                12                       10               0.500
+
+                                 mean     std
+neg_root_mean_squared_error -1981.169 257.923
+neg_mean_absolute_error     -1228.730 127.259
+r2                              0.350   0.159
+
+neg_root_mean_squared_error: train-validation gap mean = +655.387
+
+Tuning on the whole development set (50 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__max_depth': 11, 'model__min_samples_leaf': 12, 'model__max_features': 0.33}
+Best mean CV score:   -1983.101  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__max_depth model__max_features  model__min_samples_leaf     std
+    26                         -1983.101                11               0.330                       12 296.662
+    21                         -1983.418                10               0.330                       10 298.582
+    24                         -1983.418                10               0.330                       10 298.582
+    27                         -1983.418                10               0.330                       10 298.582
+    32                         -1983.418                10               0.330                       10 298.582
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1773.256
+  honest score on the outer folds (validation)     mean = -1981.169
+  optimism = +207.913   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 1993.88   MAE = 1228.13   R2 = 0.378
+  mean bias (pred - true) = -280.51   RMSE on log1p scale = 1.257
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2005.7  MAE=1238.7  R2=0.379  bias=-279.4
+  1          n=77     mean spend=1105.4  RMSE=1610.3  MAE=918.7  R2=0.089  bias=-313.2
+
+Final model: random_forest refit on 2799 development rows (all years).
+
+Locked test set (506 returning customers):
+  RMSE = 2299.32   MAE = 1155.89   R2 = 0.471
+  mean bias (pred - true) = -199.48   RMSE on log1p scale = 1.139
+
+Scoreboard:
+            run         model  tuned feature_selection recency_weights train_window  neg_root_mean_squared_error     std   untuned     floor      mae    r2
+20261220_003713 random_forest   True               off             off          all                    -1981.169 257.923 -1972.855 -2557.415 1228.730 0.350

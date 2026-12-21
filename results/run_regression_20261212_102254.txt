@@ -1,0 +1,92 @@
+Run: regression_20261212_102254  (task: regression)
+Model: lightgbm  params={'n_estimators': 300, 'learning_rate': 0.05, 'num_leaves': 31, 'random_state': 42, 'n_jobs': -1, 'verbose': -1}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'n_estimators': 300, 'learning_rate': 0.05, 'num_leaves': 31, 'random_state': 42, 'n_jobs': -1, 'verbose': -1}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold    train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2
+    1 -605.370   -2072.761 1467.392                    -2072.761                -1317.293 0.081
+    2 -516.405   -2170.701 1654.295                    -2170.701                -1468.865 0.312
+    3 -497.022   -1556.617 1059.595                    -1556.617                -1080.292 0.387
+    4 -554.134   -2137.103 1582.970                    -2137.103                -1325.352 0.475
+    5 -641.609   -2243.563 1601.954                    -2243.563                -1322.852 0.331
+
+                                 mean     std
+neg_root_mean_squared_error -2036.149 275.049
+neg_mean_absolute_error     -1302.931 139.829
+r2                              0.317   0.146
+
+neg_root_mean_squared_error: train-validation gap mean = +1473.241
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error     r2  inner_best  model__n_estimators  model__learning_rate  model__num_leaves  model__min_child_samples  model__subsample  model__colsample_bytree  model__reg_lambda
+    1 -1248.670   -2194.188  945.517                    -2194.188                -1388.463 -0.030   -1512.544                   52                 0.014                 18                         8             0.664                    0.552              2.550
+    2 -1278.722   -2154.518  875.796                    -2154.518                -1373.483  0.322   -1649.019                  113                 0.055                  7                        56             0.676                    0.509              1.203
+    3 -1237.324   -1520.303  282.979                    -1520.303                -1067.410  0.415   -1776.601                  193                 0.032                 10                        38             0.821                    0.515              0.130
+    4 -1040.083   -2066.884 1026.801                    -2066.884                -1266.530  0.509   -1878.414                  591                 0.014                 21                        39             0.663                    0.505              0.096
+    5 -1436.839   -1986.336  549.497                    -1986.336                -1163.194  0.475   -1893.644                   63                 0.204                  4                        40             0.637                    0.920              1.267
+
+                                 mean     std
+neg_root_mean_squared_error -1984.446 271.636
+neg_mean_absolute_error     -1251.816 137.433
+r2                              0.338   0.218
+
+neg_root_mean_squared_error: train-validation gap mean = +736.118
+
+Tuning on the whole development set (50 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__n_estimators': 505, 'model__learning_rate': 0.02104875134461981, 'model__num_leaves': 4, 'model__min_child_samples': 27, 'model__subsample': 0.7897159318623554, 'model__colsample_bytree': 0.6404358248412414, 'model__reg_lambda': 0.1298858790629262}
+Best mean CV score:   -1935.882  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__colsample_bytree  model__learning_rate  model__min_child_samples  model__n_estimators  model__num_leaves  model__reg_lambda  model__subsample     std
+    45                         -1935.882                    0.640                 0.021                        27                  505                  4              0.130             0.790 267.722
+    46                         -1939.615                    0.605                 0.035                        32                  474                  4              0.144             0.813 271.435
+    47                         -1940.005                    0.673                 0.025                        30                  425                  4              0.232             0.713 264.062
+    48                         -1940.633                    0.594                 0.030                        29                  527                  4              0.103             0.846 260.557
+    26                         -1942.942                    0.539                 0.046                        24                  242                  4              0.097             0.704 281.727
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1742.044
+  honest score on the outer folds (validation)     mean = -1984.446
+  optimism = +242.401   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 1998.48   MAE = 1251.19   R2 = 0.375
+  mean bias (pred - true) = -248.68   RMSE on log1p scale = 1.279
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2011.0  MAE=1261.6  R2=0.376  bias=-249.4
+  1          n=77     mean spend=1105.4  RMSE=1587.4  MAE=944.8  R2=0.115  bias=-227.4
+
+Final model: lightgbm refit on all 2799 development rows.
+
+Locked test set (506 returning customers):
+  RMSE = 2276.07   MAE = 1194.54   R2 = 0.482
+  mean bias (pred - true) = -121.03   RMSE on log1p scale = 1.161
+
+Scoreboard:
+            run                  model  tuned feature_selection recency_weights  neg_root_mean_squared_error     std   untuned     floor      mae     r2
+20261211_121441 hist_gradient_boosting  False               off             off                    -1924.840 239.190 -1924.840 -2557.415 1219.980  0.383
+20261211_123243 hist_gradient_boosting  False               off             off                    -1924.840 239.190 -1924.840 -2557.415 1219.980  0.383
+20261211_170930 hist_gradient_boosting   True               off             off                    -1947.111 262.566 -1924.840 -2557.415 1221.762  0.369
+20261211_164449      gradient_boosting   True               off             off                    -1953.665 259.567 -2019.197 -2557.415 1236.463  0.361
+20261212_100318                xgboost   True               off             off                    -1960.720 253.029 -2080.462 -2557.415 1229.445  0.357
+20261211_161334  oblique_random_forest   True               off             off                    -1968.682 258.807 -1972.084 -2557.415 1227.093  0.352
+20261211_160401          random_forest   True               off             off                    -1981.190 257.943 -1999.783 -2557.415 1228.759  0.350
+20261212_102254               lightgbm   True               off             off                    -1984.446 271.636 -2036.149 -2557.415 1251.816  0.338
+20261211_162925               adaboost   True               off             off                    -2106.004 225.305 -2307.003 -2557.415 1449.033  0.263
+20261211_155949          decision_tree   True               off             off                    -2115.619 241.664 -2593.252 -2557.415 1319.635  0.259
+20261211_154911          decision_tree  False               off             off                    -2593.252 226.125 -2593.252 -2557.415 1667.700 -0.133

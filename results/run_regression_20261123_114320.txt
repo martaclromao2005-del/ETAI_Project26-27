@@ -1,0 +1,82 @@
+Run: regression_20261123_114320  (task: regression)
+Model: hist_gradient_boosting  params={'max_iter': 300, 'learning_rate': 0.05, 'max_leaf_nodes': 31, 'random_state': 42}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: off
+Tuning: Optuna, 30 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'max_iter': 300, 'learning_rate': 0.05, 'max_leaf_nodes': 31, 'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold    train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error     r2
+    1 -658.239   -2208.681 1550.442                    -2208.681                -1426.771 -0.043
+    2 -439.747   -2446.586 2006.838                    -2446.586                -1583.831  0.126
+    3 -514.205   -1725.410 1211.205                    -1725.410                -1227.896  0.247
+    4 -528.979   -2379.743 1850.764                    -2379.743                -1420.412  0.349
+    5 -543.932   -2795.990 2252.057                    -2795.990                -1675.639 -0.040
+
+                                 mean     std
+neg_root_mean_squared_error -2311.282 391.059
+neg_mean_absolute_error     -1466.910 171.857
+r2                              0.128   0.173
+
+neg_root_mean_squared_error: train-validation gap mean = +1774.261
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2  inner_best  model__max_iter  model__learning_rate  model__max_leaf_nodes  model__min_samples_leaf  model__l2_regularization
+    1 -1243.618   -2105.222  861.604                    -2105.222                -1311.412 0.052   -1538.105               39                 0.049                     18                       36                     0.673
+    2 -1432.787   -2447.922 1015.136                    -2447.922                -1515.366 0.125   -1699.318              281                 0.033                      2                       38                     0.001
+    3 -1608.213   -1758.646  150.433                    -1758.646                -1321.839 0.218   -1852.664               65                 0.077                      2                       13                     0.156
+    4 -1148.577   -2391.886 1243.309                    -2391.886                -1383.126 0.342   -1986.285              194                 0.016                     14                        7                     0.951
+    5 -1654.853   -2129.736  474.882                    -2129.736                -1410.200 0.397   -2097.237              245                 0.037                      2                       22                     0.001
+
+                                 mean     std
+neg_root_mean_squared_error -2166.682 274.522
+neg_mean_absolute_error     -1388.389  82.129
+r2                              0.227   0.144
+
+neg_root_mean_squared_error: train-validation gap mean = +749.073
+
+Tuning on the whole development set (30 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__max_iter': 269, 'model__learning_rate': 0.04179820730050663, 'model__max_leaf_nodes': 4, 'model__min_samples_leaf': 66, 'model__l2_regularization': 3.477428489626438e-05}
+Best mean CV score:   -2011.819  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__l2_regularization  model__learning_rate  model__max_iter  model__max_leaf_nodes  model__min_samples_leaf     std
+    28                         -2011.819                     0.000                 0.042              269                      4                       66 229.846
+    11                         -2021.807                     0.000                 0.027              384                      3                       49 270.626
+    26                         -2021.943                     0.000                 0.017              203                      6                       56 264.020
+    24                         -2023.744                     0.000                 0.042              282                      6                       61 218.408
+    23                         -2025.805                     0.000                 0.036              271                      6                       64 224.990
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1834.722
+  honest score on the outer folds (validation)     mean = -2166.682
+  optimism = +331.960   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 2180.01   MAE = 1388.81   R2 = 0.256
+  mean bias (pred - true) = -133.63   RMSE on log1p scale = 1.376
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2193.7  MAE=1399.5  R2=0.258  bias=-132.1
+  1          n=77     mean spend=1105.4  RMSE=1732.3  MAE=1075.9  R2=-0.054  bias=-179.0
+
+Final model: hist_gradient_boosting refit on all 2799 development rows.
+
+Locked test set (506 returning customers):
+  RMSE = 2285.80   MAE = 1191.24   R2 = 0.477
+  mean bias (pred - true) = -122.00   RMSE on log1p scale = 1.190
+
+Scoreboard:
+            run                  model  tuned feature_selection  neg_root_mean_squared_error     std   untuned     floor
+20261123_114320 hist_gradient_boosting   True               off                    -2166.682 274.522 -2311.282 -2557.415
+20261117_170532 hist_gradient_boosting   True       min_votes 3                    -2287.715 394.936 -2360.327 -2557.415

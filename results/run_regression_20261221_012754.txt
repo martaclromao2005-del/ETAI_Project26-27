@@ -1,0 +1,83 @@
+Run: regression_20261221_012754  (task: regression)
+Model: lightgbm  params={'n_estimators': 505, 'learning_rate': 0.02105, 'num_leaves': 4, 'min_child_samples': 27, 'subsample': 0.7897, 'colsample_bytree': 0.6404, 'reg_lambda': 0.1299, 'random_state': 42, 'n_jobs': -1, 'verbose': -1}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: rfe, k 10 (inside the pipeline)
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'n_estimators': 505, 'learning_rate': 0.02105, 'num_leaves': 4, 'min_child_samples': 27, 'subsample': 0.7897, 'colsample_bytree': 0.6404, 'reg_lambda': 0.1299, 'random_state': 42, 'n_jobs': -1, 'verbose': -1}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error     r2
+    1 -1099.738   -2196.407 1096.669                    -2196.407                -1374.450 -0.032
+    2 -1339.339   -2194.360  855.020                    -2194.360                -1490.475  0.297
+    3 -1439.089   -1718.530  279.441                    -1718.530                -1279.381  0.253
+    4 -1474.375   -2018.988  544.613                    -2018.988                -1263.701  0.531
+    5 -1570.062   -1991.468  421.407                    -1991.468                -1173.564  0.473
+
+                                 mean     std
+neg_root_mean_squared_error -2023.951 195.667
+neg_mean_absolute_error     -1316.314 120.646
+r2                              0.304   0.221
+
+neg_root_mean_squared_error: train-validation gap mean = +639.430
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2  inner_best  model__n_estimators  model__learning_rate  model__num_leaves  model__min_child_samples  model__subsample  model__colsample_bytree  model__reg_lambda  select__n_features_to_select
+    1 -1290.572   -2109.668  819.096                    -2109.668                -1306.908 0.048   -1514.067                   67                 0.054                  4                        76             0.629                    0.831              0.086                            23
+    2 -1153.529   -2256.209 1102.681                    -2256.209                -1431.905 0.257   -1667.476                  221                 0.023                 15                        57             0.535                    0.940              1.366                            37
+    3 -1109.368   -1575.085  465.717                    -1575.085                -1111.588 0.372   -1779.297                  194                 0.018                 51                        36             0.874                    0.993              0.135                            35
+    4 -1379.776   -2051.984  672.208                    -2051.984                -1262.802 0.516   -1941.839                   75                 0.064                  6                        36             0.560                    0.848              2.255                            20
+    5 -1303.058   -2381.435 1078.377                    -2381.435                -1428.163 0.246   -1937.805                   92                 0.113                  5                        42             0.619                    0.969              8.143                            34
+
+                                 mean     std
+neg_root_mean_squared_error -2074.876 307.565
+neg_mean_absolute_error     -1308.273 132.677
+r2                              0.288   0.173
+
+neg_root_mean_squared_error: train-validation gap mean = +827.616
+
+Tuning on the whole development set (50 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__n_estimators': 169, 'model__learning_rate': 0.054242357457795126, 'model__num_leaves': 4, 'model__min_child_samples': 54, 'model__subsample': 0.8813849932670338, 'model__colsample_bytree': 0.8448364147130152, 'model__reg_lambda': 0.08064064936022143, 'select__n_features_to_select': 31}
+Best mean CV score:   -1952.673  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__colsample_bytree  model__learning_rate  model__min_child_samples  model__n_estimators  model__num_leaves  model__reg_lambda  model__subsample  select__n_features_to_select     std
+    41                         -1952.673                    0.845                 0.054                        54                  169                  4              0.081             0.881                            31 257.311
+    15                         -1952.837                    0.868                 0.045                        50                  315                  4              0.334             0.921                            29 266.475
+    20                         -1954.837                    0.835                 0.071                        75                  187                  4              0.124             0.938                            29 249.488
+    45                         -1955.221                    0.803                 0.048                        95                  161                  6              0.093             0.916                            27 239.015
+    34                         -1958.346                    0.771                 0.071                        49                  138                  5              0.585             0.921                            28 264.855
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1768.097
+  honest score on the outer folds (validation)     mean = -2074.876
+  optimism = +306.779   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 2094.21   MAE = 1308.92   R2 = 0.314
+  mean bias (pred - true) = -157.07   RMSE on log1p scale = 1.285
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2110.2  MAE=1323.1  R2=0.313  bias=-152.3
+  1          n=77     mean spend=1105.4  RMSE=1553.5  MAE=894.4  R2=0.152  bias=-296.0
+
+Final model: lightgbm refit on 2799 development rows (all years).
+Features kept: 31 of 50: numeric__customer_tenure_days, numeric__purchase_count_180d, numeric__purchase_count_365d, numeric__invoice_count_current_purchase, numeric__days_since_previous_purchase, numeric__prior_mean_gap_days, numeric__purchase_month, numeric__discount_rate, numeric__spend_volatility, numeric__purchase_rate, numeric__spend_ratio_90_365, log__total_amount_due, log__shipping_cost, log__detail_count, log__prior_mean_purchase_value, log__prior_std_purchase_value, log__prior_min_purchase_value, log__prior_max_purchase_value, log__spend_per_detail, log__value_per_invoice, log__avg_spend_per_purchase, log__spend_per_year, knn__spend_30d, knn__spend_90d, knn__spend_180d, knn__spend_365d, knn__prior_total_spend, flags__is_first_purchase, flags__has_shipping, flags__has_discount, flags__spend_365d_was_missing
+
+Locked test set (506 returning customers):
+  RMSE = 2161.94   MAE = 1147.37   R2 = 0.532
+  mean bias (pred - true) = -123.49   RMSE on log1p scale = 1.141
+
+Scoreboard:
+            run    model  tuned features feature_selection encoder scaler imputer  outliers recency_weights train_window  neg_root_mean_squared_error     std  config_params     floor      mae    r2
+20261221_012754 lightgbm   True   50->31         rfe, k 31  target robust  median winsorize             off          all                    -2074.876 307.565      -2023.951 -2557.415 1308.273 0.288

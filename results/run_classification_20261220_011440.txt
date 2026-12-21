@@ -1,0 +1,121 @@
+Run: classification_20261220_011440  (task: classification)
+Model: catboost  params={'iterations': 122, 'learning_rate': 0.01956, 'depth': 4, 'l2_leaf_reg': 7.394, 'random_seed': 42}
+Preprocessing: encoder=count  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'iterations': 122, 'learning_rate': 0.01956, 'depth': 4, 'l2_leaf_reg': 7.394, 'random_seed': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.803       0.778  0.025    0.778              0.849 0.781     0.730
+    2  0.803       0.792  0.010    0.792              0.836 0.750     0.719
+    3  0.797       0.736  0.061    0.736              0.821 0.714     0.676
+    4  0.793       0.815 -0.022    0.815              0.848 0.749     0.734
+    5  0.795       0.794  0.001    0.794              0.819 0.723     0.714
+
+                   mean   std
+roc_auc           0.783 0.029
+average_precision 0.835 0.014
+f1                0.743 0.027
+accuracy          0.715 0.023
+
+roc_auc: train-validation gap mean = +0.015
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy  inner_best  model__iterations  model__learning_rate  model__depth  model__l2_leaf_reg
+    1  0.805       0.775  0.030    0.775              0.845 0.778     0.720       0.699                127                 0.013             5              15.511
+    2  0.790       0.793 -0.003    0.793              0.837 0.747     0.714       0.757                244                 0.011             3               9.532
+    3  0.798       0.734  0.064    0.734              0.819 0.710     0.672       0.770                132                 0.019             4              10.161
+    4  0.817       0.821 -0.004    0.821              0.853 0.750     0.741       0.776                160                 0.026             5              15.598
+    5  0.795       0.795  0.000    0.795              0.820 0.710     0.703       0.787                103                 0.022             4               9.894
+
+                   mean   std
+roc_auc           0.783 0.032
+average_precision 0.835 0.015
+f1                0.739 0.029
+accuracy          0.710 0.025
+
+roc_auc: train-validation gap mean = +0.018
+
+Tuning on the whole development set (50 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__iterations': 246, 'model__learning_rate': 0.01696903937457764, 'model__depth': 5, 'model__l2_leaf_reg': 12.391346215977325}
+Best mean CV score:   0.785  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__depth  model__iterations  model__l2_leaf_reg  model__learning_rate   std
+    45         0.785             5                246              12.391                 0.017 0.019
+    32         0.785             4                419              10.033                 0.011 0.022
+    21         0.785             5                266              11.965                 0.017 0.020
+    31         0.785             5                393              14.655                 0.015 0.021
+    41         0.785             5                346              19.378                 0.013 0.021
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.758
+  honest score on the outer folds (validation)     mean = 0.783
+  optimism = -0.026   -> report the honest one
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.740   predicted positive = 56.3%
+  threshold 0.45:  F1 = 0.751   predicted positive = 64.8%   <- used
+  best threshold per fold: 0.49, 0.47, 0.38, 0.45, 0.44   (median 0.45, pooled 0.45)
+  honest F1 (each fold's threshold chosen on the other folds): 0.748
+
+Out-of-fold predictions, development set (threshold 0.45):
+
+        predicted 0  predicted 1
+true 0         1110          874
+true 1          450         1995
+
+              precision    recall  f1-score   support
+
+           0       0.71      0.56      0.63      1984
+           1       0.70      0.82      0.75      2445
+
+    accuracy                           0.70      4429
+   macro avg       0.70      0.69      0.69      4429
+weighted avg       0.70      0.70      0.70      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.780  recall=0.84  FPR=0.47
+  1          n=332    base rate=0.27  AUC=0.583  recall=0.30  FPR=0.21
+
+Final model: catboost refit on 5312 development rows (all years).
+
+Locked test set (988 rows, threshold 0.45): ROC AUC = 0.823  average precision = 0.875  F1 = 0.787  accuracy = 0.745
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.768   predicted positive = 53.0%
+  threshold 0.45:  F1 = 0.787   predicted positive = 60.3%   <- used
+
+Confusion matrix and report (threshold 0.45):
+
+        predicted 0  predicted 1
+true 0          270          130
+true 1          122          466
+
+              precision    recall  f1-score   support
+
+           0       0.69      0.68      0.68       400
+           1       0.78      0.79      0.79       588
+
+    accuracy                           0.74       988
+   macro avg       0.74      0.73      0.73       988
+weighted avg       0.74      0.74      0.74       988
+
+
+Scoreboard:
+            run    model  tuned feature_selection recency_weights train_window  roc_auc   std  untuned  floor    f1  f1_floor  threshold
+20261220_011440 catboost   True               off             off          all    0.783 0.032    0.783  0.500 0.751     0.711      0.450

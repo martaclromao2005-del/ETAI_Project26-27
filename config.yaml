@@ -214,22 +214,20 @@ model:
     # tuning:). Not compatible with recency_weights (they are off).
     # Settings tuning chose on all development rows, run 20261220_031647:
     params: {n_estimators: 200, n_components: 12, max_depth: 10, min_samples_leaf: 24, random_state: 42, n_jobs: -1}
-    # Other models' params (tuned 11-12 Dec 2026 and again 20 Dec with the same result, on the earlier hand-picked
-    # feature list), to swap in together with `type` (class_weight "balanced" weights each class by
-    # 1 / its frequency):
-    # logistic_regression:    {C: 0.02183, max_iter: 2000, class_weight: balanced}
-    # naive_bayes:            {var_smoothing: 0.09851}
-    # decision_tree:          {max_depth: 9, min_samples_leaf: 138, criterion: entropy, random_state: 42, class_weight: balanced}
-    # random_forest:          {n_estimators: 200, max_depth: 15, min_samples_leaf: 35, max_features: 0.5, random_state: 42, n_jobs: -1, class_weight: balanced}
-    # oblique_random_forest:  {n_estimators: 200, n_components: 17, max_depth: 9, min_samples_leaf: 55, random_state: 42, n_jobs: -1}
-    # oblique RF (47 candidates + kbest_f k 36, 20 Dec, AUC 0.7885, not used: see feature_selection): {n_estimators: 200, n_components: 15, max_depth: 9, min_samples_leaf: 26, random_state: 42, n_jobs: -1}
-    # catboost (47 candidates + kbest_f k 32, 20 Dec, AUC 0.7859): {iterations: 190, learning_rate: 0.02005, depth: 4, l2_leaf_reg: 19.51, random_seed: 42}
-    # adaboost:               {max_depth: 2, n_estimators: 184, learning_rate: 0.0235, random_state: 42}
-    # gradient_boosting:      {n_estimators: 51, learning_rate: 0.01154, max_depth: 4, min_samples_leaf: 47, subsample: 0.5906, random_state: 42}
-    # hist_gradient_boosting: {max_iter: 78, learning_rate: 0.03861, max_leaf_nodes: 5, min_samples_leaf: 25, l2_regularization: 1.925, random_state: 42}
-    # xgboost:                {n_estimators: 88, learning_rate: 0.01311, max_depth: 5, min_child_weight: 9.485, subsample: 0.5382, colsample_bytree: 0.6126, reg_lambda: 0.1823, reg_alpha: 0.2792, gamma: 2.785, random_state: 42, n_jobs: -1}
-    # lightgbm:               {n_estimators: 76, learning_rate: 0.0179, num_leaves: 8, min_child_samples: 8, subsample: 0.8166, colsample_bytree: 0.6591, reg_lambda: 1.829, random_state: 42, n_jobs: -1, verbose: -1}
-    # catboost:               {iterations: 122, learning_rate: 0.01956, depth: 4, l2_leaf_reg: 7.394, random_seed: 42}
+    # Best settings of every other model from the 20 Dec tuning (nested CV, 50 Optuna trials), to swap in together
+    # with `type` (class_weight "balanced" weights each class by 1 / its frequency).
+    # Tuned on the 47 candidates, no feature selection (the current setup):
+    # catboost:               {iterations: 127, learning_rate: 0.01109, depth: 6, l2_leaf_reg: 1.583, random_seed: 42}                                            # AUC 0.7861, run 20261220_015941
+    # random_forest:          {n_estimators: 200, max_depth: 10, min_samples_leaf: 36, max_features: 0.33, random_state: 42, n_jobs: -1, class_weight: balanced}  # AUC 0.7856, run 20261220_041740
+    # Tuned only on the earlier hand-picked feature list (33 columns); tuning re-chooses them with the 47 candidates:
+    # logistic_regression:    {C: 0.02183, max_iter: 2000, class_weight: balanced}                                                                                  # AUC 0.7807, run 20261220_001217
+    # naive_bayes:            {var_smoothing: 0.09851}                                                                                                              # AUC 0.7757, run 20261220_001220
+    # decision_tree:          {max_depth: 9, min_samples_leaf: 138, criterion: entropy, random_state: 42, class_weight: balanced}                                   # AUC 0.7477, run 20261220_001223
+    # adaboost:               {max_depth: 2, n_estimators: 184, learning_rate: 0.0235, random_state: 42}                                                            # AUC 0.7794, run 20261220_001344
+    # gradient_boosting:      {n_estimators: 51, learning_rate: 0.01154, max_depth: 4, min_samples_leaf: 47, subsample: 0.5906, random_state: 42}                   # AUC 0.7718, run 20261220_002045
+    # hist_gradient_boosting: {max_iter: 78, learning_rate: 0.03861, max_leaf_nodes: 5, min_samples_leaf: 25, l2_regularization: 1.925, random_state: 42}          # AUC 0.7810, run 20261220_002443
+    # xgboost:                {n_estimators: 88, learning_rate: 0.01311, max_depth: 5, min_child_weight: 9.485, subsample: 0.5382, colsample_bytree: 0.6126, reg_lambda: 0.1823, reg_alpha: 0.2792, gamma: 2.785, random_state: 42, n_jobs: -1}  # AUC 0.7838, run 20261220_002800
+    # lightgbm:               {n_estimators: 76, learning_rate: 0.0179, num_leaves: 8, min_child_samples: 8, subsample: 0.8166, colsample_bytree: 0.6591, reg_lambda: 1.829, random_state: 42, n_jobs: -1, verbose: -1}  # AUC 0.7799, run 20261220_003037
   regression:
     type: "xgboost"
     log_target: false                                 # tested with HGB: true predicts near the median and under-predicts (RMSE 2,178 vs 1,947)
@@ -238,19 +236,20 @@ model:
     # folds), ahead of gradient boosting + vote (2,028) and HGB + vote (2,073). Tuning is on, as for classification.
     # Settings tuning chose on all development rows with the rfe step (k 38), run 20261220_060056:
     params: {n_estimators: 265, learning_rate: 0.06265, max_depth: 1, min_child_weight: 52.85, subsample: 0.9062, colsample_bytree: 0.5679, reg_lambda: 1.099, reg_alpha: 2.089, random_state: 42, n_jobs: -1}
-    # Other models' params, to swap in together with `type` (tuned on the earlier hand-picked feature list):
-    # ridge:                  {alpha: 1.0}           # not re-tuned with the current features (29 Nov run chose alpha 0.001)
-    # decision_tree:          {max_depth: 4, min_samples_leaf: 32, random_state: 42}
-    # random_forest:          {n_estimators: 200, max_depth: 11, min_samples_leaf: 12, max_features: 0.33, random_state: 42, n_jobs: -1}
-    # oblique_random_forest:  {n_estimators: 200, n_components: 30, max_depth: 10, min_samples_leaf: 10, random_state: 42, n_jobs: -1}
-    # adaboost:               {max_depth: 4, n_estimators: 75, learning_rate: 0.1094, random_state: 42}
-    # gradient_boosting:      {n_estimators: 146, learning_rate: 0.08096, max_depth: 3, min_samples_leaf: 28, subsample: 0.8558, random_state: 42}
-    # hist_gradient_boosting: {max_iter: 86, learning_rate: 0.085, max_leaf_nodes: 4, min_samples_leaf: 59, l2_regularization: 0.01, random_state: 42}
-    #   ^ tuned 28 Nov: RMSE 1,925, better than the 11 Dec tuning (nested 1,947), which chose:
-    #     {max_iter: 293, learning_rate: 0.07439, max_leaf_nodes: 3, min_samples_leaf: 89, l2_regularization: 0.009269, random_state: 42}
-    # xgboost:                {n_estimators: 101, learning_rate: 0.0865, max_depth: 2, min_child_weight: 16.21, subsample: 0.6933, colsample_bytree: 0.5231, reg_lambda: 0.3205, reg_alpha: 0.01097, random_state: 42, n_jobs: -1}
-    # lightgbm:               {n_estimators: 505, learning_rate: 0.02105, num_leaves: 4, min_child_samples: 27, subsample: 0.7897, colsample_bytree: 0.6404, reg_lambda: 0.1299, random_state: 42, n_jobs: -1, verbose: -1}
-    # catboost:               {iterations: 330, learning_rate: 0.01511, depth: 4, l2_leaf_reg: 1.182, random_seed: 42}
+    # Best settings of every other model from the 20 Dec tuning (nested CV, 50 Optuna trials), to swap in together
+    # with `type`.
+    # Tuned on the 47 candidates with the vote selection step (feature_selection: enabled true, method "vote",
+    # min_votes 1; it passed the >= 4/5 rule for both):
+    # gradient_boosting:      {n_estimators: 92, learning_rate: 0.1201, max_depth: 1, min_samples_leaf: 39, subsample: 0.6067, random_state: 42}                     # RMSE 2,028, run 20261220_051340
+    # hist_gradient_boosting: {max_iter: 98, learning_rate: 0.1959, max_leaf_nodes: 2, min_samples_leaf: 48, l2_regularization: 0.1775, random_state: 42}           # RMSE 2,073, run 20261220_045523
+    # Tuned only on the earlier hand-picked feature list (14 columns); tuning re-chooses them with the 47 candidates:
+    # ridge:                  {alpha: 0.00001015}                                                                                                                    # RMSE 2,050, run 20261220_003623
+    # decision_tree:          {max_depth: 4, min_samples_leaf: 32, random_state: 42}                                                                                 # RMSE 2,116, run 20261220_003703
+    # random_forest:          {n_estimators: 200, max_depth: 11, min_samples_leaf: 12, max_features: 0.33, random_state: 42, n_jobs: -1}                             # RMSE 1,981, run 20261220_003713
+    # oblique_random_forest:  {n_estimators: 200, n_components: 30, max_depth: 10, min_samples_leaf: 10, random_state: 42, n_jobs: -1}                               # RMSE 1,969, run 20261220_003757
+    # adaboost:               {max_depth: 4, n_estimators: 75, learning_rate: 0.1094, random_state: 42}                                                              # RMSE 2,106, run 20261220_004314
+    # lightgbm:               {n_estimators: 505, learning_rate: 0.02105, num_leaves: 4, min_child_samples: 27, subsample: 0.7897, colsample_bytree: 0.6404, reg_lambda: 0.1299, random_state: 42, n_jobs: -1, verbose: -1}  # RMSE 1,984, run 20261220_005019
+    # catboost:               {iterations: 330, learning_rate: 0.01511, depth: 4, l2_leaf_reg: 1.182, random_seed: 42}                                               # RMSE 2,000, run 20261220_005131
 
 # Recency weights, per task: recent purchases count more when the model (and the feature-selection step, if it is
 # on) is trained. A row's weight halves every `half_life_years`, counted back from the newest training row of each

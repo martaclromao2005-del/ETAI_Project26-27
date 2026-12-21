@@ -1,0 +1,210 @@
+Run: classification_20261220_100007  (task: classification)
+Model: catboost  params={'iterations': 190, 'learning_rate': 0.02005, 'depth': 4, 'l2_leaf_reg': 19.51, 'random_seed': 42}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: kbest_f, k 10 (inside the pipeline)
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'iterations': 190, 'learning_rate': 0.02005, 'depth': 4, 'l2_leaf_reg': 19.51, 'random_seed': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.749       0.759 -0.010    0.759              0.828 0.764     0.700
+    2  0.761       0.777 -0.016    0.777              0.824 0.725     0.698
+    3  0.767       0.736  0.031    0.736              0.819 0.704     0.665
+    4  0.765       0.812 -0.046    0.812              0.840 0.743     0.732
+    5  0.772       0.788 -0.016    0.788              0.818 0.727     0.733
+
+                   mean   std
+roc_auc           0.774 0.029
+average_precision 0.826 0.009
+f1                0.733 0.022
+accuracy          0.706 0.028
+
+roc_auc: train-validation gap mean = -0.011
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy  inner_best  model__iterations  model__learning_rate  model__depth  model__l2_leaf_reg  select__k
+    1  0.890       0.776  0.113    0.776              0.844 0.783     0.727       0.683                115                 0.017             8               7.162         29
+    2  0.802       0.802 -0.000    0.802              0.842 0.755     0.723       0.760                214                 0.011             3               4.483         40
+    3  0.808       0.749  0.059    0.749              0.828 0.728     0.682       0.780                212                 0.019             3              16.063         37
+    4  0.803       0.810 -0.007    0.810              0.844 0.744     0.736       0.786                348                 0.012             3               9.237         40
+    5  0.801       0.792  0.009    0.792              0.819 0.705     0.708       0.793                366                 0.013             3              12.693         31
+
+                   mean   std
+roc_auc           0.786 0.024
+average_precision 0.835 0.011
+f1                0.743 0.029
+accuracy          0.715 0.021
+
+roc_auc: train-validation gap mean = +0.035
+
+Tuning on the whole development set (50 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__iterations': 190, 'model__learning_rate': 0.02005152629102089, 'model__depth': 4, 'model__l2_leaf_reg': 19.506585920095098, 'select__k': 32}
+Best mean CV score:   0.790  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__depth  model__iterations  model__l2_leaf_reg  model__learning_rate  select__k   std
+    47         0.790             4                190              19.507                 0.020         32 0.014
+    44         0.790             4                203              14.958                 0.023         30 0.012
+    40         0.789             5                132              16.462                 0.021         30 0.012
+    33         0.789             4                162               8.617                 0.025         36 0.018
+    11         0.789             3                212              16.063                 0.019         37 0.017
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.760
+  honest score on the outer folds (validation)     mean = 0.786
+  optimism = -0.026   -> report the honest one
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.745   predicted positive = 56.5%
+  threshold 0.43:  F1 = 0.752   predicted positive = 68.1%   <- used
+  best threshold per fold: 0.51, 0.43, 0.33, 0.44, 0.43   (median 0.43, pooled 0.43)
+  honest F1 (each fold's threshold chosen on the other folds): 0.750
+
+Out-of-fold predictions, development set (threshold 0.43):
+
+        predicted 0  predicted 1
+true 0         1020          964
+true 1          391         2054
+
+              precision    recall  f1-score   support
+
+           0       0.72      0.51      0.60      1984
+           1       0.68      0.84      0.75      2445
+
+    accuracy                           0.69      4429
+   macro avg       0.70      0.68      0.68      4429
+weighted avg       0.70      0.69      0.68      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.783  recall=0.85  FPR=0.51
+  1          n=332    base rate=0.27  AUC=0.622  recall=0.51  FPR=0.32
+
+Final model: catboost refit on 5312 development rows (all years).
+Features kept: 32 of 50: numeric__prior_purchase_count, numeric__purchase_count_30d, numeric__purchase_count_90d, numeric__purchase_count_180d, numeric__purchase_count_365d, numeric__days_since_previous_purchase, numeric__prior_mean_gap_days, numeric__prior_std_gap_days, numeric__discount_rate, numeric__purchase_frequency, numeric__spend_volatility, numeric__recency_score, numeric__purchase_rate, log__line_discount, log__prior_mean_purchase_value, log__prior_std_purchase_value, log__prior_max_purchase_value, log__value_per_invoice, log__avg_spend_per_purchase, log__spend_per_year, knn__spend_30d, knn__spend_90d, knn__spend_180d, knn__spend_365d, knn__prior_total_spend, categorical__payment_type, categorical__salesperson, categorical__transport_method, categorical__postal_area, flags__is_first_purchase, flags__has_discount, flags__days_since_previous_purchase_was_missing
+
+Locked test set (988 rows, threshold 0.43): ROC AUC = 0.813  average precision = 0.871  F1 = 0.777  accuracy = 0.723
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.769   predicted positive = 54.8%
+  threshold 0.43:  F1 = 0.777   predicted positive = 64.8%   <- used
+
+Confusion matrix and report (threshold 0.43):
+
+        predicted 0  predicted 1
+true 0          237          163
+true 1          111          477
+
+              precision    recall  f1-score   support
+
+           0       0.68      0.59      0.63       400
+           1       0.75      0.81      0.78       588
+
+    accuracy                           0.72       988
+   macro avg       0.71      0.70      0.71       988
+weighted avg       0.72      0.72      0.72       988
+
+
+Scoreboard:
+            run                  model  tuned            feature_selection recency_weights train_window  roc_auc   std  untuned  floor    f1  f1_floor  threshold
+20261220_032550  oblique_random_forest   True                kbest_f, k 36             off          all    0.789 0.025    0.779  0.500 0.753     0.711      0.480
+20261220_031647  oblique_random_forest   True                          off             off          all    0.788 0.026    0.788  0.500 0.751     0.711      0.480
+20261220_040346          random_forest   True                          off             off          all    0.787 0.026    0.786  0.500 0.753     0.711      0.420
+20261215_115334               catboost  False                          off             off          all    0.787 0.029    0.787  0.500 0.752     0.711      0.460
+20261220_030815  oblique_random_forest   True                          off             off           4y    0.787 0.028    0.785  0.500 0.750     0.711      0.470
+20261220_040700          random_forest   True                          off             off          all    0.787 0.026    0.785  0.500 0.752     0.711      0.420
+20261220_022854  oblique_random_forest   True                          off             off          all    0.787 0.023    0.787  0.500 0.752     0.711      0.480
+20261220_013743               catboost   True                          off             off          all    0.787 0.029    0.787  0.500 0.757     0.711      0.450
+20261220_014335               catboost   True                          off             off          all    0.787 0.028    0.785  0.500 0.754     0.711      0.440
+20261220_040526          random_forest   True                          off             off          all    0.786 0.027    0.785  0.500 0.752     0.711      0.390
+20261220_013703               catboost   True                          off             off          all    0.786 0.030    0.786  0.500 0.753     0.711      0.430
+20261220_033548  oblique_random_forest   True from_model, threshold median             off          all    0.786 0.025    0.783  0.500 0.750     0.711      0.470
+20261220_023541  oblique_random_forest   True                          off             off          all    0.786 0.021    0.784  0.500 0.748     0.711      0.480
+20261220_013752               catboost   True                          off             off          all    0.786 0.029    0.786  0.500 0.752     0.711      0.440
+20261220_031632  oblique_random_forest   True                          off             off           6y    0.786 0.027    0.785  0.500 0.753     0.711      0.480
+20261220_015941               catboost   True                          off             off          all    0.786 0.028    0.787  0.500 0.749     0.711      0.450
+20261211_161334          random_forest   True                          off             off          all    0.786 0.026    0.765  0.500 0.752     0.711      0.420
+20261220_001332  oblique_random_forest   True                          off             off          all    0.786 0.027    0.785  0.500 0.753     0.711      0.490
+20261220_020938               catboost   True                kbest_f, k 32             off          all    0.786 0.024    0.774  0.500 0.752     0.711      0.430
+20261220_100007               catboost   True                kbest_f, k 32             off          all    0.786 0.024    0.774  0.500 0.752     0.711      0.430
+20261220_012504               catboost   True                          off             off          all    0.786 0.029    0.787  0.500 0.751     0.711      0.450
+20261212_104914               catboost   True                          off             off          all    0.786 0.029    0.765  0.500 0.753     0.711      0.420
+20261216_142818               catboost   True                          off             off          all    0.786 0.029    0.787  0.500 0.753     0.711      0.420
+20261211_123243               catboost   True                          off             off          all    0.786 0.029    0.765  0.500 0.753     0.711      0.420
+20261215_120237               catboost   True                          off             off          all    0.786 0.029    0.787  0.500 0.753     0.711      0.420
+20261220_003419               catboost   True                          off             off          all    0.786 0.029    0.787  0.500 0.753     0.711      0.420
+20261220_012558               catboost   True                          off             off          all    0.786 0.028    0.786  0.500 0.753     0.711      0.420
+20261220_035521          random_forest   True                          off             off          all    0.786 0.027    0.785  0.500 0.750     0.711      0.360
+20261220_035833          random_forest   True                          off             off          all    0.786 0.027    0.784  0.500 0.754     0.711      0.430
+20261220_041740          random_forest   True                          off             off          all    0.786 0.027    0.785  0.500 0.751     0.711      0.380
+20261220_042524          random_forest   True                kbest_f, k 32             off          all    0.786 0.027    0.774  0.500 0.755     0.711      0.400
+20261220_035013          random_forest   True                          off             off          all    0.785 0.027    0.785  0.500 0.750     0.711      0.420
+20261215_133206               catboost   True                          off             off           4y    0.785 0.031    0.787  0.500 0.748     0.711      0.430
+20261220_014928               catboost   True                          off             off           4y    0.785 0.031    0.787  0.500 0.748     0.711      0.430
+20261220_021425               catboost   True      kbest_mutual_info, k 38             off          all    0.785 0.031    0.772  0.500 0.752     0.711      0.420
+20261220_012720               catboost   True                          off             off          all    0.785 0.028    0.786  0.500 0.754     0.711      0.450
+20261220_035700          random_forest   True                          off             off          all    0.785 0.027    0.785  0.500 0.750     0.711      0.400
+20261211_162925  oblique_random_forest   True                          off             off          all    0.785 0.027    0.775  0.500 0.753     0.711      0.490
+20261220_041233          random_forest   True                          off             off           4y    0.785 0.027    0.784  0.500 0.753     0.711      0.360
+20261215_153002          random_forest   True                          off             off           4y    0.785 0.027    0.784  0.500 0.744     0.711      0.420
+20261220_022310               catboost   True   from_model, threshold mean             off          all    0.785 0.025    0.784  0.500 0.749     0.711      0.410
+20261220_024618  oblique_random_forest   True                          off             off          all    0.785 0.030    0.785  0.500 0.754     0.711      0.500
+20261220_030320  oblique_random_forest   True                          off             off          all    0.785 0.026    0.785  0.500 0.751     0.711      0.490
+20261220_040918          random_forest   True                          off             off          all    0.785 0.027    0.784  0.500 0.751     0.711      0.390
+20261220_025722  oblique_random_forest   True                          off             off          all    0.785 0.026    0.785  0.500 0.752     0.711      0.490
+20261220_042636          random_forest   True      kbest_mutual_info, k 39             off          all    0.785 0.028    0.765  0.500 0.752     0.711      0.390
+20261220_001321          random_forest   True                          off             off          all    0.785 0.027    0.784  0.500 0.749     0.711      0.440
+20261220_042040          random_forest   True            vote, min_votes 2             off          all    0.785 0.028    0.780  0.500 0.749     0.711      0.360
+20261220_041635          random_forest   True                          off             off           6y    0.785 0.027    0.785  0.500 0.756     0.711      0.370
+20261220_024108  oblique_random_forest   True                          off             off          all    0.785 0.021    0.785  0.500 0.750     0.711      0.460
+20261215_131248               catboost   True                          off             off           6y    0.785 0.028    0.788  0.500 0.753     0.711      0.420
+20261220_015818               catboost   True                          off             off           6y    0.785 0.028    0.788  0.500 0.753     0.711      0.420
+20261220_025216  oblique_random_forest   True                          off             off          all    0.785 0.028    0.785  0.500 0.755     0.711      0.490
+20261220_014824               catboost   True                          off             off          all    0.785 0.030    0.786  0.500 0.752     0.711      0.440
+20261220_032302  oblique_random_forest   True            vote, min_votes 2             off          all    0.785 0.028    0.781  0.500 0.747     0.711      0.410
+20261220_043422          random_forest   True from_model, threshold median             off          all    0.785 0.026    0.783  0.500 0.747     0.711      0.350
+20261220_030759  oblique_random_forest   True                          off             off          all    0.785 0.026    0.785  0.500 0.751     0.711      0.490
+20261215_152826          random_forest  False                          off             off           4y    0.784 0.030    0.784  0.500 0.746     0.711      0.420
+20261220_011433               catboost   True                          off             off          all    0.784 0.030    0.784  0.500 0.753     0.711      0.440
+20261220_030324  oblique_random_forest   True                          off             off          all    0.784 0.026    0.784  0.500 0.751     0.711      0.480
+20261220_034638          random_forest   True                          off             off          all    0.784 0.027    0.784  0.500 0.749     0.711      0.400
+20261220_033533  oblique_random_forest   True                    rfe, k 40             off          all    0.784 0.028    0.779  0.500 0.749     0.711      0.490
+20261220_002800                xgboost   True                          off             off          all    0.784 0.030    0.786  0.500 0.750     0.711      0.410
+20261212_102254                xgboost   True                          off             off          all    0.784 0.030    0.763  0.500 0.750     0.711      0.410
+20261220_025222  oblique_random_forest   True                          off             off          all    0.784 0.026    0.785  0.500 0.749     0.711      0.500
+20261220_011440               catboost   True                          off             off          all    0.783 0.032    0.783  0.500 0.751     0.711      0.450
+20261220_032657  oblique_random_forest   True      kbest_mutual_info, k 33             off          all    0.783 0.028    0.776  0.500 0.749     0.711      0.490
+20261220_034838          random_forest   True                          off             off          all    0.783 0.027    0.783  0.500 0.752     0.711      0.380
+20261220_033850          random_forest   True                          off             off          all    0.783 0.029    0.784  0.500 0.749     0.711      0.420
+20261220_011436               catboost   True                          off             off          all    0.782 0.029    0.784  0.500 0.751     0.711      0.460
+20261220_024132  oblique_random_forest   True                          off             off          all    0.781 0.028    0.785  0.500 0.751     0.711      0.490
+20261220_021621               catboost   True                    rfe, k 40             off          all    0.781 0.028    0.779  0.500 0.745     0.711      0.440
+20261211_121441 hist_gradient_boosting   True                          off             off          all    0.781 0.031    0.786  0.500 0.747     0.711      0.430
+20261220_002443 hist_gradient_boosting   True                          off             off          all    0.781 0.031    0.787  0.500 0.747     0.711      0.430
+20261212_100318 hist_gradient_boosting   True                          off             off          all    0.781 0.031    0.786  0.500 0.747     0.711      0.430
+20261211_154911    logistic_regression   True                          off             off          all    0.781 0.032    0.777  0.500 0.745     0.711      0.410
+20261220_001217    logistic_regression   True                          off             off          all    0.781 0.032    0.780  0.500 0.745     0.711      0.410
+20261211_170930      gradient_boosting   True                          off             off          all    0.781 0.031    0.754  0.500 0.749     0.711      0.410
+20261220_020031               catboost   True            vote, min_votes 2             off          all    0.780 0.034    0.780  0.500 0.748     0.711      0.440
+20261220_003037               lightgbm   True                          off             off          all    0.780 0.033    0.785  0.500 0.747     0.711      0.450
+20261212_103722               lightgbm   True                          off             off          all    0.780 0.033    0.748  0.500 0.747     0.711      0.450
+20261211_164449               adaboost   True                          off             off          all    0.779 0.029    0.777  0.500 0.746     0.711      0.450
+20261220_001344               adaboost   True                          off             off          all    0.779 0.029    0.783  0.500 0.746     0.711      0.450
+20261220_043134          random_forest   True                    rfe, k 40             off          all    0.778 0.028    0.776  0.500 0.749     0.711      0.390
+20261220_001220            naive_bayes   True                          off             off          all    0.776 0.023    0.776  0.500 0.739     0.711      0.070
+20261211_155949            naive_bayes   True                          off             off          all    0.776 0.023    0.770  0.500 0.739     0.711      0.070
+20261220_002045      gradient_boosting   True                          off             off          all    0.772 0.040    0.781  0.500 0.744     0.711      0.410
+20261220_001223          decision_tree   True                          off             off          all    0.748 0.040    0.749  0.500 0.734     0.711      0.310
+20261211_160401          decision_tree   True                          off             off          all    0.748 0.040    0.591  0.500 0.734     0.711      0.310

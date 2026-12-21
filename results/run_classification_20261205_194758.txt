@@ -1,0 +1,100 @@
+Run: classification_20261205_194758  (task: classification)
+Model: hist_gradient_boosting  params={'max_iter': 127, 'learning_rate': 0.024, 'max_leaf_nodes': 4, 'min_samples_leaf': 33, 'random_state': 42}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: off
+Recency weights: off
+Tuning: off
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'max_iter': 127, 'learning_rate': 0.024, 'max_leaf_nodes': 4, 'min_samples_leaf': 33, 'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.810       0.790  0.019    0.790              0.857 0.780     0.714
+    2  0.811       0.796  0.015    0.796              0.838 0.738     0.695
+    3  0.804       0.738  0.066    0.738              0.824 0.726     0.672
+    4  0.796       0.816 -0.020    0.816              0.847 0.743     0.730
+    5  0.800       0.792  0.008    0.792              0.818 0.710     0.702
+
+                   mean   std
+roc_auc           0.786 0.029
+average_precision 0.837 0.016
+f1                0.740 0.026
+accuracy          0.702 0.022
+
+roc_auc: train-validation gap mean = +0.018
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.741   predicted positive = 59.7%
+  threshold 0.42:  F1 = 0.753   predicted positive = 73.0%   <- used
+  best threshold per fold: 0.30, 0.43, 0.42, 0.46, 0.42   (median 0.42, pooled 0.42)
+
+Out-of-fold predictions, development set (threshold 0.42):
+
+        predicted 0  predicted 1
+true 0          890         1094
+true 1          308         2137
+
+              precision    recall  f1-score   support
+
+           0       0.74      0.45      0.56      1984
+           1       0.66      0.87      0.75      2445
+
+    accuracy                           0.68      4429
+   macro avg       0.70      0.66      0.66      4429
+weighted avg       0.70      0.68      0.67      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.786  recall=0.89  FPR=0.57
+  1          n=332    base rate=0.27  AUC=0.594  recall=0.57  FPR=0.41
+
+Final model: hist_gradient_boosting refit on all 5312 development rows.
+
+Locked test set (988 rows, threshold 0.42): ROC AUC = 0.813  average precision = 0.870  F1 = 0.782  accuracy = 0.716
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.774   predicted positive = 55.8%
+  threshold 0.42:  F1 = 0.782   predicted positive = 70.7%   <- used
+
+Confusion matrix and report (threshold 0.42):
+
+        predicted 0  predicted 1
+true 0          204          196
+true 1           85          503
+
+              precision    recall  f1-score   support
+
+           0       0.71      0.51      0.59       400
+           1       0.72      0.86      0.78       588
+
+    accuracy                           0.72       988
+   macro avg       0.71      0.68      0.69       988
+weighted avg       0.71      0.72      0.70       988
+
+
+Scoreboard:
+            run                  model  tuned feature_selection recency_weights  roc_auc   std  untuned  floor    f1  f1_floor  threshold
+20261205_194758 hist_gradient_boosting  False               off             off    0.786 0.029    0.786  0.500 0.753     0.711      0.420
+20261203_135019               catboost   True               off             off    0.786 0.029    0.765  0.500 0.753     0.711      0.420
+20261203_140746  oblique_random_forest   True               off             off    0.785 0.027    0.775  0.500 0.753     0.711      0.490
+20261202_101205  oblique_random_forest   True               off             off    0.784 0.026    0.776  0.500 0.751     0.711      0.470
+20261128_184154  oblique_random_forest   True               off             off    0.784 0.024    0.774  0.500 0.747     0.711      0.520
+20261129_205632                xgboost   True               off             off    0.782 0.027    0.763  0.500 0.751     0.711      0.450
+20261129_201805    logistic_regression   True               off             off    0.782 0.032    0.778  0.500 0.744     0.711      0.410
+20261205_194317 hist_gradient_boosting   True               off             off    0.781 0.031    0.786  0.500 0.747     0.711      0.430
+20261205_180823 hist_gradient_boosting   True               off             off    0.781 0.031    0.786  0.500 0.747     0.711      0.430
+20261203_134548               lightgbm   True               off             off    0.780 0.033    0.748  0.500 0.747     0.711      0.450
+20261129_203135               adaboost   True               off             off    0.778 0.030    0.777  0.500 0.738     0.711      0.440
+20261129_204721      gradient_boosting   True               off             off    0.777 0.030    0.759  0.500 0.744     0.711      0.450
+20261129_202038            naive_bayes   True               off             off    0.776 0.024    0.770  0.500 0.732     0.711      0.080
+20261128_183022 hist_gradient_boosting   True               off             off    0.775 0.033    0.757  0.500 0.750     0.711      0.400
+20261129_202320          decision_tree   True               off             off    0.744 0.054    0.582  0.500 0.722     0.711      0.340

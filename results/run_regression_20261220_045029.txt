@@ -1,0 +1,82 @@
+Run: regression_20261220_045029  (task: regression)
+Model: hist_gradient_boosting  params={'max_iter': 86, 'learning_rate': 0.085, 'max_leaf_nodes': 4, 'min_samples_leaf': 59, 'l2_regularization': 0.01, 'random_state': 42}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=random_forest
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 20 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'max_iter': 86, 'learning_rate': 0.085, 'max_leaf_nodes': 4, 'min_samples_leaf': 59, 'l2_regularization': 0.01, 'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2
+    1 -1175.128   -2002.118 826.990                    -2002.118                -1248.403 0.143
+    2 -1348.979   -2158.785 809.806                    -2158.785                -1395.138 0.320
+    3 -1440.142   -1517.374  77.232                    -1517.374                -1084.212 0.418
+    4 -1468.480   -1997.481 529.001                    -1997.481                -1235.083 0.541
+    5 -1506.772   -1965.061 458.289                    -1965.061                -1139.700 0.487
+
+                                 mean     std
+neg_root_mean_squared_error -1928.164 241.645
+neg_mean_absolute_error     -1220.507 118.946
+r2                              0.381   0.157
+
+neg_root_mean_squared_error: train-validation gap mean = +540.263
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2  inner_best  model__max_iter  model__learning_rate  model__max_leaf_nodes  model__min_samples_leaf  model__l2_regularization
+    1 -1334.184   -2060.368 726.185                    -2060.368                -1274.638 0.092   -1513.492              155                 0.015                      5                       76                     1.279
+    2 -1335.480   -2167.247 831.766                    -2167.247                -1399.779 0.314   -1652.375              229                 0.025                      5                       60                     0.005
+    3 -1316.381   -1492.686 176.305                    -1492.686                -1049.028 0.436   -1778.259              330                 0.014                      8                       44                     0.009
+    4 -1450.410   -2035.145 584.734                    -2035.145                -1251.418 0.524   -1900.350              229                 0.025                      5                       60                     0.005
+    5 -1385.512   -2061.839 676.326                    -2061.839                -1185.466 0.435   -1913.565               69                 0.141                      5                       31                     0.785
+
+                                 mean     std
+neg_root_mean_squared_error -1963.457 268.033
+neg_mean_absolute_error     -1232.066 128.441
+r2                              0.360   0.167
+
+neg_root_mean_squared_error: train-validation gap mean = +599.063
+
+Tuning on the whole development set (20 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__max_iter': 386, 'model__learning_rate': 0.0655698118114002, 'model__max_leaf_nodes': 4, 'model__min_samples_leaf': 89, 'model__l2_regularization': 0.003151290118822071}
+Best mean CV score:   -1933.657  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__l2_regularization  model__learning_rate  model__max_iter  model__max_leaf_nodes  model__min_samples_leaf     std
+    19                         -1933.657                     0.003                 0.066              386                      4                       89 262.321
+    15                         -1937.619                     0.002                 0.036              491                      5                      100 259.591
+    17                         -1937.779                     0.008                 0.023              497                      3                      105 272.797
+    18                         -1943.985                     0.246                 0.019              375                      4                      106 271.607
+    12                         -1946.578                     0.002                 0.023              447                      4                       68 285.699
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1751.608
+  honest score on the outer folds (validation)     mean = -1963.457
+  optimism = +211.849   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 1977.99   MAE = 1231.87   R2 = 0.388
+  mean bias (pred - true) = -184.72   RMSE on log1p scale = 1.254
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=1990.7  MAE=1242.9  R2=0.389  bias=-181.1
+  1          n=77     mean spend=1105.4  RMSE=1561.7  MAE=909.2  R2=0.143  bias=-289.6
+
+Final model: hist_gradient_boosting refit on 2799 development rows (all years).
+
+Locked test set (506 returning customers):
+  RMSE = 2333.26   MAE = 1226.67   R2 = 0.455
+  mean bias (pred - true) = -112.53   RMSE on log1p scale = 1.170
+
+Scoreboard:
+            run                  model  tuned feature_selection recency_weights train_window  neg_root_mean_squared_error     std   untuned     floor      mae    r2
+20261220_045029 hist_gradient_boosting   True               off             off          all                    -1963.457 268.033 -1928.164 -2557.415 1232.066 0.360

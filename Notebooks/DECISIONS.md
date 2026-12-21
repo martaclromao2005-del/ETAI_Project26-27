@@ -176,7 +176,8 @@ the fixed `k = 10` of the notebooks no method passes either.
 
 For regression, selection helps: with about 2,800 returning customers and a very noisy target, fewer columns fit
 less noise. **XGBoost with `rfe`** passes the rule (better than XGBoost without selection on the mean and in 4 of
-5 folds) and has the lowest RMSE of all models (gradient boosting + vote and HGB + vote also pass). RFE
+5 folds) and has the lowest RMSE of the setups that pass (gradient boosting + vote and HGB + vote also pass;
+random forest + `rfe`, 2,011, does not: 3 of 5 folds, see section 5). RFE
 keeps 38 of 50 columns and drops all 5 categorical columns, `prior_purchase_count`, `purchase_count_30d`,
 `purchase_dayofweek`, `margin_rate`, `current_vs_prior_mean`, `global_discount` and one missingness flag.
 
@@ -240,34 +241,44 @@ Confirmed on 20 Dec 2026: re-running the 16 Dec configuration (hand-picked lists
 
 ### Models compared
 
-All 11 algorithms were run on 11–12 Dec 2026 with the same features, the same 5 folds and tuning on (nested CV),
-and again on 20 Dec with identical results. This comparison used the earlier hand-picked feature list (33
-columns); the three closest models were then compared again on the 47 candidates with every selection method
-(section 2), where the oblique random forest without selection came out best (section 7). Run reports: `results/run_classification_<run>.txt`.
+All 11 algorithms were run on 20–21 Dec 2026 on the same setup as the final model: the 47 candidates plus the 3
+missingness flags, the same 5 folds, tuning on (nested CV, 50 trials). Each model was run without selection and
+with `kbest_f` (`k` tuned 5–40); the other four selection methods were tested on the three closest models
+(section 2). The rule of section 2 is applied to each model: selection is switched on only if it beats the same
+model without selection on the mean and in at least 4 of 5 folds. The models are then ranked by the mean of their
+chosen setup. All runs: `results/grid_20261221.csv`; reports: `results/run_classification_<run>.txt`.
 
-| Model | ROC AUC (nested CV, mean ± std) | F1 (out-of-fold) | Threshold | Train–val gap | ROC AUC, settings before tuning | Locked test ROC AUC / F1 |
-|---|---|---|---|---|---|---|
-| Random forest | 0.786 ± 0.026 | 0.752 | 0.42 | +0.049 | 0.765 | 0.810 / 0.777 |
-| **CatBoost** | **0.786 ± 0.029** | **0.753** | 0.42 | **+0.013** | 0.765 | 0.816 / 0.795 |
-| Oblique random forest | 0.785 ± 0.027 | 0.753 | 0.49 | +0.058 | 0.775 | 0.811 / 0.780 |
-| XGBoost | 0.784 ± 0.030 | 0.750 | 0.41 | +0.022 | 0.763 | 0.814 / 0.786 |
-| HistGradientBoosting | 0.781 ± 0.031 | 0.747 | 0.43 | +0.024 | 0.786* | 0.813 / 0.788 |
-| Logistic regression | 0.781 ± 0.032 | 0.745 | 0.41 | −0.009 | 0.777 | 0.807 / 0.786 |
-| Gradient boosting | 0.781 ± 0.031 | 0.749 | 0.41 | +0.024 | 0.754 | 0.808 / 0.746 |
-| LightGBM | 0.780 ± 0.033 | 0.747 | 0.45 | +0.062 | 0.748 | 0.808 / 0.789 |
-| AdaBoost | 0.779 ± 0.029 | 0.746 | 0.45 | −0.009 | 0.777 | 0.814 / 0.780 |
-| Naive Bayes | 0.776 ± 0.023 | 0.739 | 0.07 | −0.046 | 0.770 | 0.791 / 0.773 |
-| Decision tree | 0.748 ± 0.040 | 0.734 | 0.31 | +0.030 | 0.591 | 0.783 / 0.767 |
-| *Floors* | *0.500* | *0.711 (all predicted to return)* | | | | *0.500 / 0.746* |
+| Model | No selection | + `kbest_f` (folds better) | Chosen setup | ROC AUC (nested CV, mean ± std) | F1 (out-of-fold) | Threshold | Train–val gap | ROC AUC, `config.yaml` settings\* | Locked test ROC AUC / F1 | Run |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Oblique random forest** | **0.7878** | 0.7885 (3/5) | no selection | **0.788 ± 0.026** | 0.750 | 0.48 | +0.059 | 0.788 | 0.812 / 0.787 | 20261220_031647 |
+| CatBoost | 0.7861 | 0.7859 (2/5) | no selection | 0.786 ± 0.028 | 0.748 | 0.45 | +0.052 | 0.787 | 0.815 / 0.784 | 20261220_015941 |
+| Random forest | 0.7856 | 0.7856 (2/5) | no selection | 0.786 ± 0.027 | 0.750 | 0.38 | +0.076 | 0.785 | 0.811 / 0.787 | 20261220_041740 |
+| Logistic regression | 0.7852 | 0.7852 (3/5) | no selection | 0.785 ± 0.030 | 0.748 | 0.43 | −0.015 | 0.786 | 0.808 / 0.785 | 20261221_004000 |
+| XGBoost | 0.7852 | 0.7769 (2/5) | no selection | 0.785 ± 0.028 | 0.748 | 0.41 | +0.040 | 0.787 | 0.815 / 0.796 | 20261221_010140 |
+| LightGBM | 0.7830 | 0.7752 (2/5) | no selection | 0.783 ± 0.026 | 0.748 | 0.45 | +0.026 | 0.782 | 0.809 / 0.783 | 20261221_010759 |
+| Gradient boosting | 0.7823 | 0.7765 (2/5) | no selection | 0.782 ± 0.028 | 0.742 | 0.42 | +0.027 | 0.781 | 0.808 / 0.769 | 20261221_004231 |
+| AdaBoost | 0.7802 | 0.7760 (1/5) | no selection | 0.780 ± 0.029 | 0.739 | 0.44 | −0.000 | 0.782 | 0.816 / 0.778 | 20261221_004207 |
+| HistGradientBoosting | 0.7797 | 0.7755 (3/5) | no selection | 0.780 ± 0.030 | 0.743 | 0.40 | +0.030 | 0.785 | 0.808 / 0.746 | 20261221_005524 |
+| Naive Bayes | 0.7791 | 0.7765 (0/5) | no selection | 0.779 ± 0.026 | 0.741 | 0.05 | −0.044 | 0.780 | 0.792 / 0.786 | 20261221_004007 |
+| Decision tree | 0.7418 | **0.7526 (4/5)** | `kbest_f`, k 10 | 0.753 ± 0.033 | 0.730 | 0.35 | +0.032 | 0.748 | 0.785 / 0.753 | 20261221_004121 |
+| *Floors* | | | | *0.500* | *0.711 (all predicted to return)* | | | | *0.500 / 0.746* | |
 
-\* HGB's settings before tuning came from an earlier tuning run on the same folds, so 0.786 is optimistic; the
-other models started from library-style starting values.
+\* The same model scored with the fixed settings in `config.yaml` (no tuning inside the folds). Those settings
+were tuned earlier on the same folds, so this column is optimistic; the nested score is the honest one.
 
-- Tuning raised ROC AUC for 10 of 11 models; it helped most where the starting values overfit (decision tree
-  0.591 → 0.748, gradient boosting 0.754 → 0.781).
-- Naive Bayes needs a threshold of 0.07: its probabilities are pushed towards 0 and 1, so they are not usable as
+- **Selection helps only the decision tree** (0.742 → 0.753, 4 of 5 folds), which overfits easily and gains from
+  fewer columns. For every other model all 50 columns are as good or better, which confirms that selection stays
+  off for classification.
+- **The top five are within 0.003 ROC AUC**, far less than the variation between folds (std about 0.03).
+  Logistic regression is almost as good as the tree ensembles, so most of the signal is simple.
+- The nested scores are equal to or slightly below the `config.yaml` column for most models: tuning inside each
+  fold does not reuse the validation rows, so it cannot be optimistic.
+- Naive Bayes needs a threshold of 0.05: its probabilities are pushed towards 0 and 1, so they are not usable as
   probabilities.
-- The locked test was used only to confirm the choice, never to make it.
+- The locked test was used only to confirm the choice, never to make it (XGBoost has the highest locked F1, 0.796,
+  but a lower CV score).
+- An earlier comparison of all 11 models on the hand-picked list (33 columns, 11–12 Dec) gave the same top group:
+  random forest, CatBoost and oblique random forest within 0.001 ROC AUC.
 
 ### Random forest vs CatBoost (earlier hand-picked list)
 
@@ -328,43 +339,46 @@ gives the same settings.
 
 ### Models compared
 
-Run on 11–12 Dec 2026 with the same features and folds (the earlier hand-picked list of 14 columns), and again on
-20 Dec with identical results. EUR, CV on the 2,799 development returners; lower RMSE and MAE are better. Run
-reports: `results/run_regression_<run>.txt`.
+All 10 algorithms were run on 20–21 Dec 2026 on the same setup as the final model: the 47 candidates plus the 3
+missingness flags, the same 5 folds, tuning on (nested CV, 50 trials). Each model was run without selection and
+with `rfe` (`k` tuned 5–40); the other four selection methods were tested on the three closest models (section
+2). The rule of section 2 is applied to each model, and the models are ranked by the RMSE of their chosen setup.
+EUR, CV on the 2,799 development returners; lower RMSE and MAE are better. All runs:
+`results/grid_20261221.csv`; reports: `results/run_regression_<run>.txt`.
 
-| Model | RMSE (CV, mean ± std) | MAE | R² | Train–val gap (RMSE) | RMSE, settings before tuning | Locked test RMSE / MAE / R² |
-|---|---|---|---|---|---|---|
-| HistGradientBoosting, fixed settings (earlier final model) | 1,925 ± 239 | 1,220 | 0.383 | +538 | – | 2,317 / 1,193 / 0.463 |
-| HistGradientBoosting, tuned (nested) | 1,947 ± 263 | 1,222 | 0.369 | +637 | 1,925 | 2,338 / 1,209 / 0.453 |
-| Gradient boosting | 1,954 ± 260 | 1,236 | 0.361 | +576 | 2,019 | 2,268 / 1,216 / 0.485 |
-| XGBoost | 1,961 ± 253 | 1,229 | 0.357 | +630 | 2,080 | 2,241 / 1,175 / 0.497 |
-| Oblique random forest | 1,969 ± 259 | 1,227 | 0.352 | +706 | 1,972 | 2,347 / 1,193 / 0.449 |
-| Random forest | 1,981 ± 258 | 1,229 | 0.350 | +655 | 2,000 | 2,299 / 1,156 / 0.471 |
-| LightGBM | 1,984 ± 272 | 1,252 | 0.338 | +736 | 2,036 | 2,276 / 1,195 / 0.482 |
-| CatBoost | 2,000 ± 304 | 1,242 | 0.332 | +832 | 2,008 | 2,239 / 1,169 / 0.498 |
-| AdaBoost | 2,106 ± 225 | 1,449 | 0.263 | +664 | 2,307 | 2,285 / 1,317 / 0.477 |
-| Decision tree | 2,116 ± 242 | 1,320 | 0.259 | +569 | 2,593 | 2,393 / 1,274 / 0.427 |
-| *Floor (training mean)* | *2,557* | | | | | |
+| Model | No selection | + `rfe` (folds better) | Chosen setup | RMSE (nested CV, mean ± std) | MAE | R² | Train–val gap (RMSE) | RMSE, `config.yaml` settings\* | Locked test RMSE / MAE / R² | Run |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **XGBoost** | 2,097 | **2,014 (4/5)** | `rfe`, k 38 | **2,014 ± 228** | 1,289 | **0.324** | +574 | 2,018 | 2,204 / 1,160 / 0.514 | 20261220_060056 |
+| Gradient boosting | 2,085 | 2,035 (3/5) | `vote`, 2,028 (4/5)\*\* | 2,028 ± 277 | 1,285 | 0.316 | +603 | 2,046 | 2,204 / 1,140 / 0.514 | 20261220_051340 |
+| Random forest | 2,048 | 2,011 (3/5) | no selection | 2,048 ± 246 | 1,297 | 0.306 | +769 | 2,066 | 2,252 / 1,164 / 0.493 | 20261221_011356 |
+| HistGradientBoosting | 2,115 | 2,075 (3/5) | `vote`, 2,073 (4/5)\*\* | 2,073 ± 291 | 1,296 | 0.289 | +746 | 1,999 | 2,257 / 1,164 / 0.490 | 20261220_045523 |
+| Oblique random forest | 2,253 | 2,078 (4/5) | `rfe`, k 29 | 2,078 ± 282 | 1,318 | 0.284 | +804 | 2,068 | 2,319 / 1,197 / 0.462 | 20261221_012008 |
+| LightGBM | 2,090 | 2,075 (3/5) | no selection | 2,090 ± 310 | 1,326 | 0.271 | +753 | 2,112 | 2,189 / 1,155 / 0.521 | 20261221_012544 |
+| Decision tree | 2,092 | 2,113 (3/5) | no selection | 2,092 ± 291 | 1,309 | 0.276 | +488 | 2,116 | 2,432 / 1,243 / 0.408 | 20261221_011253 |
+| CatBoost | 2,187 | 2,131 (2/5) | no selection | 2,187 ± 334 | 1,372 | 0.211 | +1,088 | 2,099 | 2,078 / 1,137 / 0.568 | 20261221_013031 |
+| AdaBoost | 2,263 | 2,162 (3/5) | no selection | 2,263 ± 320 | 1,528 | 0.164 | +794 | 2,252 | 2,141 / 1,269 / 0.541 | 20261221_012206 |
+| Ridge (linear baseline) | 2,477 | 2,206 (2/5) | no selection | 2,477 ± 791 | 1,726 | −0.176 | +945 | 2,497 | 2,531 / 1,327 / 0.359 | 20261221_011151 |
+| *Floor (training mean)* | | | | *2,557* | | | | | | |
 
-All rows except the first are tuned with nested CV. Ridge was only run with the earlier feature list
-(29 Nov: RMSE 2,369, the worst of all), as the linear baseline.
+\* The same model scored with the fixed settings in `config.yaml` (no tuning inside the folds). Those settings
+were tuned earlier on the same folds, so this column is optimistic; the nested score is the honest one.
 
-- On this list HGB is best on all three CV metrics, with or without tuning.
-- The untuned decision tree (no depth limit) memorises its training rows: gap +2,593, validation RMSE 2,593,
-  worse than the floor.
-- On the locked test CatBoost and XGBoost have a lower RMSE than HGB. We still choose by CV: differences of
-  about ±50–100 RMSE on 506 customers are within the noise, and choosing on the locked test would turn it into
-  a tuning set.
+\*\* For gradient boosting and HistGradientBoosting, `vote` (tested on 20 Dec, section 2) passes the rule and has
+the best mean of their passing methods.
 
-With the hand-picked list HGB was best. Without it (47 candidates and a selection step, section 2), the three
-closest models were compared again and **XGBoost with RFE** had the lowest RMSE:
-
-| Model + selection (47 candidates, nested CV) | RMSE | MAE | R² | Locked test RMSE / MAE / R² |
-|---|---|---|---|---|
-| **XGBoost + rfe (k 38)** | **2,014 ± 228** | **1,289** | **0.324** | 2,204 / 1,160 / 0.514 |
-| Gradient boosting + vote | 2,028 | 1,285 | 0.316 | |
-| HistGradientBoosting + vote | 2,073 | 1,296 | 0.289 | |
-| XGBoost, no selection | 2,097 | 1,328 | 0.276 | |
+- **XGBoost + `rfe` is the best setup that passes the rule.** Random forest + `rfe` has a slightly lower mean
+  (2,011 vs 2,014) but beats random forest without selection in only 3 of 5 folds, so under the rule it counts as
+  a tie and random forest stays without selection (2,048). The lowest number alone does not decide.
+- Selection lowers the RMSE of 8 of the 10 models, but only XGBoost and the oblique random forest (and, with
+  `vote`, gradient boosting and HGB) pass the 4-of-5 bar. With about 2,800 noisy rows, fewer columns fit less
+  noise.
+- **Ridge is barely better than the floor** (2,477 vs 2,557; mean R² −0.18 because one fold has a very large
+  error, std 791): the target is very skewed and its relations with the features are not linear.
+- On the locked test CatBoost and AdaBoost have a lower RMSE than XGBoost. We still choose by CV: differences of
+  about ±100 RMSE on 506 customers are within the noise, and choosing on the locked test would turn it into a
+  tuning set.
+- An earlier comparison on the hand-picked list (14 columns, 11–12 Dec) had HistGradientBoosting best (RMSE
+  1,947); section 2 explains why that list was replaced.
 
 **Final model:** XGBoost with RFE, both tuned together (`n_estimators 265, learning_rate 0.063, max_depth 1,
 min_child_weight 52.8, subsample 0.91, colsample_bytree 0.57, reg_lambda 1.10, reg_alpha 2.09`, 38 columns).
@@ -406,11 +420,11 @@ Every option below is still in the code and can be switched on in `config.yaml`,
 | | 2 | CatBoost, no selection | ROC AUC 0.786 ± 0.028, F1 0.749 | ROC AUC 0.815, F1 0.784 |
 | | 3 | Random forest, no selection | ROC AUC 0.786 ± 0.027, F1 0.751 | ROC AUC 0.811, F1 0.787 |
 | Regression | 1 | **XGBoost + rfe** | RMSE 2,014 ± 228, MAE 1,289, R² 0.324 | RMSE 2,204, MAE 1,160, R² 0.514 |
-| | 2 | Gradient boosting + vote | RMSE 2,028, MAE 1,285, R² 0.316 | – |
-| | 3 | HistGradientBoosting + vote | RMSE 2,073, MAE 1,296, R² 0.289 | – |
+| | 2 | Gradient boosting + vote | RMSE 2,028 ± 277, MAE 1,285, R² 0.316 | RMSE 2,204, MAE 1,140, R² 0.514 |
+| | 3 | Random forest, no selection | RMSE 2,048 ± 246, MAE 1,297, R² 0.306 | RMSE 2,252, MAE 1,164, R² 0.493 |
 
 Setups with a selection method that did not pass the rule are not ranked (oblique random forest + `kbest_f` had
-ROC AUC 0.789, see section 2).
+ROC AUC 0.789, random forest + `rfe` had RMSE 2,011; see sections 2 and 5).
 
 **Oblique random forest vs CatBoost** (47 candidates, no selection):
 
@@ -442,7 +456,7 @@ of the exact tree explainer.
 | Honest CV estimate (nested) | ROC AUC 0.788, F1 0.751 (honest 0.750) | RMSE 2,014, MAE 1,289, R² 0.324 |
 | Train–validation gap | +0.059 | +574 |
 | Locked test | ROC AUC 0.812, F1 0.787 | RMSE 2,204, MAE 1,160, R² 0.514 |
-| Why | Best ROC AUC without selection; no selection method passes the rule | `rfe` passes the rule; lowest RMSE of every model and selection method |
+| Why | Best ROC AUC of the 11 models; no selection method passes the rule | `rfe` passes the rule; lowest RMSE of the 10 models' chosen setups |
 
 Tuning is on in the final run and every random step is seeded, so `python main.py` repeats the same choices.
 After the run, both models are refit on every labelled row, the locked rows included.
@@ -612,11 +626,11 @@ Overall, customer history appears particularly useful for classification, while 
 
 
 ## Known limitations
-- The ranges, features and models were compared on the same CV folds (135 tuned runs on 20 Dec). The best of many
-  options is slightly optimistic; the locked test is the independent check.
-- The models were first compared on the earlier hand-picked feature list; only the three closest models per task
-  were compared again with the 47 candidates and every selection method.
-- The encoder, scaler, imputer, outlier and training-window comparisons (20 Dec) also used the hand-picked lists;
+- The ranges, features and models were compared on the same CV folds (135 tuned runs on 20 Dec, 30 on 21 Dec). The
+  best of many options is slightly optimistic; the locked test is the independent check.
+- Every model was compared on the 47 candidates with and without one selection method (`kbest_f` for
+  classification, `rfe` for regression); all five methods were tested only on the three closest models per task.
+- The encoder, scaler, imputer, outlier and training-window comparisons (20 Dec) used the earlier hand-picked lists;
   they were not repeated with the 47 candidates and the selection step.
 - The classifier is much weaker for first purchases (out-of-fold AUC 0.59 on 332 rows, recall 0.22) than for
   returning customers (AUC 0.79): most features describe purchase history, which a first-time customer does not have.

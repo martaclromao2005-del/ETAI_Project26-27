@@ -1,0 +1,83 @@
+Run: regression_20261220_060346  (task: regression)
+Model: xgboost  params={'n_estimators': 101, 'learning_rate': 0.0865, 'max_depth': 2, 'min_child_weight': 16.21, 'subsample': 0.6933, 'colsample_bytree': 0.5231, 'reg_lambda': 0.3205, 'reg_alpha': 0.01097, 'random_state': 42, 'n_jobs': -1}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: from_model, threshold mean (inside the pipeline)
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'n_estimators': 101, 'learning_rate': 0.0865, 'max_depth': 2, 'min_child_weight': 16.21, 'subsample': 0.6933, 'colsample_bytree': 0.5231, 'reg_lambda': 0.3205, 'reg_alpha': 0.01097, 'random_state': 42, 'n_jobs': -1}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2
+    1 -1109.239   -2066.083  956.844                    -2066.083                -1274.636 0.087
+    2 -1257.521   -2285.125 1027.604                    -2285.125                -1453.490 0.238
+    3 -1373.229   -1585.990  212.761                    -1585.990                -1145.220 0.364
+    4 -1458.736   -2066.830  608.094                    -2066.830                -1246.448 0.509
+    5 -1469.866   -2153.064  683.198                    -2153.064                -1333.395 0.384
+
+                                 mean     std
+neg_root_mean_squared_error -2031.418 264.588
+neg_mean_absolute_error     -1290.638 113.693
+r2                              0.316   0.160
+
+neg_root_mean_squared_error: train-validation gap mean = +697.700
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2  inner_best  model__n_estimators  model__learning_rate  model__max_depth  model__min_child_weight  model__subsample  model__colsample_bytree  model__reg_lambda  model__reg_alpha select__threshold
+    1 -1364.195   -2115.830 751.635                    -2115.830                -1324.025 0.042   -1525.649                   62                 0.036                 1                   37.541             0.593                    0.812              4.825             0.015            median
+    2 -1409.426   -2279.012 869.586                    -2279.012                -1451.243 0.242   -1672.387                  119                 0.064                 1                   28.463             0.940                    0.972              7.739             0.009            median
+    3 -1344.539   -1550.973 206.433                    -1550.973                -1139.540 0.391   -1818.214                   76                 0.051                 3                   26.385             0.908                    0.886              4.683             0.706            median
+    4 -1191.860   -2117.693 925.833                    -2117.693                -1269.093 0.484   -1951.589                   67                 0.085                 4                   26.866             0.885                    0.747              0.370             0.051            median
+    5 -1479.896   -2312.513 832.617                    -2312.513                -1394.169 0.289   -2006.407                  317                 0.021                 2                   15.649             0.617                    0.965              0.020             0.047              mean
+
+                                 mean     std
+neg_root_mean_squared_error -2075.204 306.646
+neg_mean_absolute_error     -1315.614 120.212
+r2                              0.290   0.167
+
+neg_root_mean_squared_error: train-validation gap mean = +717.221
+
+Tuning on the whole development set (50 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__n_estimators': 146, 'model__learning_rate': 0.04859689178014098, 'model__max_depth': 2, 'model__min_child_weight': 46.504430301292345, 'model__subsample': 0.9429408090601162, 'model__colsample_bytree': 0.7999470074176188, 'model__reg_lambda': 0.47373854787086006, 'model__reg_alpha': 0.5911575425176308, 'select__threshold': 'median'}
+Best mean CV score:   -1945.320  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__colsample_bytree  model__learning_rate  model__max_depth  model__min_child_weight  model__n_estimators  model__reg_alpha  model__reg_lambda  model__subsample select__threshold     std
+    48                         -1945.320                    0.800                 0.049                 2                   46.504                  146             0.591              0.474             0.943            median 269.366
+    41                         -1947.453                    0.861                 0.045                 2                   50.388                  143             0.108              0.262             0.908            median 266.744
+    37                         -1948.651                    0.853                 0.039                 2                   47.373                  122             0.103              0.417             0.826            median 277.365
+    49                         -1951.627                    0.815                 0.026                 3                   42.406                  172             0.290              0.062             0.951            median 266.019
+    36                         -1954.444                    0.817                 0.031                 3                   43.054                  154             0.195              0.040             0.871            median 252.592
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1794.849
+  honest score on the outer folds (validation)     mean = -2075.204
+  optimism = +280.355   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 2093.95   MAE = 1316.12   R2 = 0.314
+  mean bias (pred - true) = -169.38   RMSE on log1p scale = 1.312
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2106.3  MAE=1326.5  R2=0.316  bias=-166.2
+  1          n=77     mean spend=1105.4  RMSE=1691.7  MAE=1012.8  R2=-0.005  bias=-262.2
+
+Final model: xgboost refit on 2799 development rows (all years).
+Features kept: 25 of 50: numeric__customer_tenure_days, numeric__prior_purchase_count, numeric__purchase_count_180d, numeric__prior_mean_gap_days, numeric__prior_std_gap_days, numeric__purchase_month, numeric__discount_rate, numeric__margin_rate, numeric__purchase_frequency, numeric__spend_volatility, numeric__purchase_rate, log__total_amount_due, log__line_discount, log__prior_mean_purchase_value, log__prior_std_purchase_value, log__prior_min_purchase_value, log__spend_per_detail, log__value_per_invoice, log__avg_spend_per_purchase, log__spend_per_year, knn__spend_180d, knn__spend_365d, knn__prior_total_spend, categorical__transport_method, categorical__postal_area
+
+Locked test set (506 returning customers):
+  RMSE = 2210.83   MAE = 1165.17   R2 = 0.511
+  mean bias (pred - true) = -132.57   RMSE on log1p scale = 1.163
+
+Scoreboard:
+            run   model  tuned            feature_selection recency_weights train_window  neg_root_mean_squared_error     std   untuned     floor      mae    r2
+20261220_060346 xgboost   True from_model, threshold median             off          all                    -2075.204 306.646 -2031.418 -2557.415 1315.614 0.290
