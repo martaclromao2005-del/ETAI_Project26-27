@@ -1,0 +1,121 @@
+Run: classification_20261221_004007  (task: classification)
+Model: naive_bayes  params={'var_smoothing': 0.09851}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'var_smoothing': 0.09851}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.683       0.790 -0.107    0.790              0.866 0.788     0.737
+    2  0.735       0.778 -0.042    0.778              0.831 0.731     0.703
+    3  0.743       0.740  0.003    0.740              0.825 0.689     0.676
+    4  0.746       0.814 -0.068    0.814              0.843 0.728     0.748
+    5  0.755       0.777 -0.022    0.777              0.808 0.667     0.708
+
+                   mean   std
+roc_auc           0.780 0.027
+average_precision 0.835 0.021
+f1                0.721 0.046
+accuracy          0.714 0.029
+
+roc_auc: train-validation gap mean = -0.047
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy  inner_best  model__var_smoothing
+    1  0.692       0.788 -0.096    0.788              0.862 0.780     0.721       0.649                 0.001
+    2  0.738       0.776 -0.038    0.776              0.825 0.738     0.704       0.755                 0.014
+    3  0.745       0.741  0.004    0.741              0.823 0.709     0.682       0.772                 0.010
+    4  0.746       0.814 -0.068    0.814              0.843 0.728     0.748       0.773                 0.099
+    5  0.755       0.777 -0.022    0.777              0.808 0.667     0.708       0.785                 0.099
+
+                   mean   std
+roc_auc           0.779 0.026
+average_precision 0.832 0.021
+f1                0.724 0.041
+accuracy          0.713 0.024
+
+roc_auc: train-validation gap mean = -0.044
+
+Tuning on the whole development set (50 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__var_smoothing': 0.09886316103474933}
+Best mean CV score:   0.782  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__var_smoothing   std
+    31         0.782                 0.099 0.014
+    43         0.782                 0.097 0.014
+    37         0.782                 0.090 0.014
+    26         0.782                 0.091 0.014
+    48         0.782                 0.093 0.014
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.747
+  honest score on the outer folds (validation)     mean = 0.779
+  optimism = -0.032   -> report the honest one
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.728   predicted positive = 50.6%
+  threshold 0.05:  F1 = 0.741   predicted positive = 64.2%   <- used
+  best threshold per fold: 0.42, 0.19, 0.05, 0.05, 0.05   (median 0.05, pooled 0.05)
+  honest F1 (each fold's threshold chosen on the other folds): 0.737
+
+Out-of-fold predictions, development set (threshold 0.05):
+
+        predicted 0  predicted 1
+true 0         1101          883
+true 1          485         1960
+
+              precision    recall  f1-score   support
+
+           0       0.69      0.55      0.62      1984
+           1       0.69      0.80      0.74      2445
+
+    accuracy                           0.69      4429
+   macro avg       0.69      0.68      0.68      4429
+weighted avg       0.69      0.69      0.69      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.772  recall=0.83  FPR=0.51
+  1          n=332    base rate=0.27  AUC=0.509  recall=0.00  FPR=0.00
+
+Final model: naive_bayes refit on 5312 development rows (all years).
+
+Locked test set (988 rows, threshold 0.05): ROC AUC = 0.792  average precision = 0.852  F1 = 0.786  accuracy = 0.732
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.712   predicted positive = 42.6%
+  threshold 0.05:  F1 = 0.786   predicted positive = 66.1%   <- used
+
+Confusion matrix and report (threshold 0.05):
+
+        predicted 0  predicted 1
+true 0          235          165
+true 1          100          488
+
+              precision    recall  f1-score   support
+
+           0       0.70      0.59      0.64       400
+           1       0.75      0.83      0.79       588
+
+    accuracy                           0.73       988
+   macro avg       0.72      0.71      0.71       988
+weighted avg       0.73      0.73      0.73       988
+
+
+Scoreboard:
+            run       model  tuned features feature_selection encoder scaler imputer  outliers recency_weights train_window  roc_auc   std  config_params  floor    f1  f1_floor  threshold
+20261221_004007 naive_bayes   True       50               off  target robust  median winsorize             off          all    0.779 0.026          0.780  0.500 0.741     0.711      0.050

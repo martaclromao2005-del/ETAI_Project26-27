@@ -4,8 +4,6 @@ __pycache__/
 .ipynb_checkpoints/
 .DS_Store
 *.egg-info/
-results/
 ETAIvenv/
-models/
 predictions.csv
 catboost_info/

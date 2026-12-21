@@ -1,0 +1,63 @@
+Run: regression_20261205_194758  (task: regression)
+Model: hist_gradient_boosting  params={'max_iter': 86, 'learning_rate': 0.085, 'max_leaf_nodes': 4, 'min_samples_leaf': 59, 'l2_regularization': 0.01, 'random_state': 42}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: off
+Recency weights: off
+Tuning: off
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'max_iter': 86, 'learning_rate': 0.085, 'max_leaf_nodes': 4, 'min_samples_leaf': 59, 'l2_regularization': 0.01, 'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2
+    1 -1172.115   -2005.597 833.482                    -2005.597                -1254.707 0.140
+    2 -1349.852   -2150.776 800.923                    -2150.776                -1392.693 0.325
+    3 -1440.142   -1517.374  77.232                    -1517.374                -1084.212 0.418
+    4 -1466.619   -1984.513 517.894                    -1984.513                -1228.826 0.547
+    5 -1507.332   -1965.939 458.607                    -1965.939                -1139.462 0.486
+
+                                 mean     std
+neg_root_mean_squared_error -1924.840 239.190
+neg_mean_absolute_error     -1219.980 118.353
+r2                              0.383   0.159
+
+neg_root_mean_squared_error: train-validation gap mean = +537.628
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 1936.58   MAE = 1219.75   R2 = 0.413
+  mean bias (pred - true) = -190.72   RMSE on log1p scale = 1.295
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=1948.2  MAE=1231.2  R2=0.414  bias=-186.6
+  1          n=77     mean spend=1105.4  RMSE=1558.5  MAE=882.8  R2=0.147  bias=-311.8
+
+Final model: hist_gradient_boosting refit on all 2799 development rows.
+
+Locked test set (506 returning customers):
+  RMSE = 2316.63   MAE = 1193.10   R2 = 0.463
+  mean bias (pred - true) = -133.05   RMSE on log1p scale = 1.162
+
+Scoreboard:
+            run                  model  tuned feature_selection recency_weights  neg_root_mean_squared_error     std   untuned     floor
+20261205_194317 hist_gradient_boosting  False               off             off                    -1924.840 239.190 -1924.840 -2557.415
+20261205_194758 hist_gradient_boosting  False               off             off                    -1924.840 239.190 -1924.840 -2557.415
+20261202_101205 hist_gradient_boosting   True               off             off                    -1941.683 261.112 -1924.840 -2557.415
+20261205_180823 hist_gradient_boosting   True               off             off                    -1947.111 262.566 -1924.840 -2557.415
+20261203_140746  oblique_random_forest   True               off             off                    -1968.682 258.807 -1972.084 -2557.415
+20261128_183022 hist_gradient_boosting   True               off             off                    -1974.303 266.010 -2037.631 -2557.415
+20261203_134548               lightgbm   True               off             off                    -1984.446 271.636 -2036.149 -2557.415
+20261129_204721      gradient_boosting   True               off             off                    -1984.608 250.166 -2048.609 -2557.415
+20261129_205632                xgboost   True               off             off                    -1988.611 249.458 -2073.152 -2557.415
+20261203_135019               catboost   True               off             off                    -1999.745 304.307 -2007.683 -2557.415
+20261129_202320          random_forest   True               off             off                    -2012.352 265.261 -1997.487 -2557.415
+20261129_202038          decision_tree   True               off             off                    -2099.167 193.394 -2685.625 -2557.415
+20261128_184154  oblique_random_forest   True               off             off                    -2118.942 313.441 -2141.068 -2557.415
+20261129_203135               adaboost   True               off             off                    -2159.009 222.773 -2285.948 -2557.415
+20261129_201805                  ridge   True               off             off                    -2368.792 739.243 -2222.222 -2557.415

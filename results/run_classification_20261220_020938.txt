@@ -1,0 +1,122 @@
+Run: classification_20261220_020938  (task: classification)
+Model: catboost  params={'iterations': 122, 'learning_rate': 0.01956, 'depth': 4, 'l2_leaf_reg': 7.394, 'random_seed': 42}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: kbest_f, k 10 (inside the pipeline)
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'iterations': 122, 'learning_rate': 0.01956, 'depth': 4, 'l2_leaf_reg': 7.394, 'random_seed': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.751       0.762 -0.011    0.762              0.836 0.763     0.698
+    2  0.761       0.776 -0.016    0.776              0.826 0.728     0.699
+    3  0.763       0.734  0.029    0.734              0.819 0.706     0.666
+    4  0.764       0.811 -0.047    0.811              0.840 0.743     0.732
+    5  0.770       0.787 -0.017    0.787              0.817 0.728     0.735
+
+                   mean   std
+roc_auc           0.774 0.029
+average_precision 0.828 0.010
+f1                0.733 0.021
+accuracy          0.706 0.028
+
+roc_auc: train-validation gap mean = -0.012
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy  inner_best  model__iterations  model__learning_rate  model__depth  model__l2_leaf_reg  select__k
+    1  0.890       0.776  0.113    0.776              0.844 0.783     0.727       0.683                115                 0.017             8               7.162         29
+    2  0.802       0.802 -0.000    0.802              0.842 0.755     0.723       0.760                214                 0.011             3               4.483         40
+    3  0.808       0.749  0.059    0.749              0.828 0.728     0.682       0.780                212                 0.019             3              16.063         37
+    4  0.803       0.810 -0.007    0.810              0.844 0.744     0.736       0.786                348                 0.012             3               9.237         40
+    5  0.801       0.792  0.009    0.792              0.819 0.705     0.708       0.793                366                 0.013             3              12.693         31
+
+                   mean   std
+roc_auc           0.786 0.024
+average_precision 0.835 0.011
+f1                0.743 0.029
+accuracy          0.715 0.021
+
+roc_auc: train-validation gap mean = +0.035
+
+Tuning on the whole development set (50 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__iterations': 190, 'model__learning_rate': 0.02005152629102089, 'model__depth': 4, 'model__l2_leaf_reg': 19.506585920095098, 'select__k': 32}
+Best mean CV score:   0.790  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__depth  model__iterations  model__l2_leaf_reg  model__learning_rate  select__k   std
+    47         0.790             4                190              19.507                 0.020         32 0.014
+    44         0.790             4                203              14.958                 0.023         30 0.012
+    40         0.789             5                132              16.462                 0.021         30 0.012
+    33         0.789             4                162               8.617                 0.025         36 0.018
+    11         0.789             3                212              16.063                 0.019         37 0.017
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.760
+  honest score on the outer folds (validation)     mean = 0.786
+  optimism = -0.026   -> report the honest one
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.745   predicted positive = 56.5%
+  threshold 0.43:  F1 = 0.752   predicted positive = 68.1%   <- used
+  best threshold per fold: 0.51, 0.43, 0.33, 0.44, 0.43   (median 0.43, pooled 0.43)
+  honest F1 (each fold's threshold chosen on the other folds): 0.750
+
+Out-of-fold predictions, development set (threshold 0.43):
+
+        predicted 0  predicted 1
+true 0         1020          964
+true 1          391         2054
+
+              precision    recall  f1-score   support
+
+           0       0.72      0.51      0.60      1984
+           1       0.68      0.84      0.75      2445
+
+    accuracy                           0.69      4429
+   macro avg       0.70      0.68      0.68      4429
+weighted avg       0.70      0.69      0.68      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.783  recall=0.85  FPR=0.51
+  1          n=332    base rate=0.27  AUC=0.622  recall=0.51  FPR=0.32
+
+Final model: catboost refit on 5312 development rows (all years).
+Features kept: 32 of 50: numeric__prior_purchase_count, numeric__purchase_count_30d, numeric__purchase_count_90d, numeric__purchase_count_180d, numeric__purchase_count_365d, numeric__days_since_previous_purchase, numeric__prior_mean_gap_days, numeric__prior_std_gap_days, numeric__discount_rate, numeric__purchase_frequency, numeric__spend_volatility, numeric__recency_score, numeric__purchase_rate, log__line_discount, log__prior_mean_purchase_value, log__prior_std_purchase_value, log__prior_max_purchase_value, log__value_per_invoice, log__avg_spend_per_purchase, log__spend_per_year, knn__spend_30d, knn__spend_90d, knn__spend_180d, knn__spend_365d, knn__prior_total_spend, categorical__payment_type, categorical__salesperson, categorical__transport_method, categorical__postal_area, flags__is_first_purchase, flags__has_discount, flags__days_since_previous_purchase_was_missing
+
+Locked test set (988 rows, threshold 0.43): ROC AUC = 0.813  average precision = 0.871  F1 = 0.777  accuracy = 0.723
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.769   predicted positive = 54.8%
+  threshold 0.43:  F1 = 0.777   predicted positive = 64.8%   <- used
+
+Confusion matrix and report (threshold 0.43):
+
+        predicted 0  predicted 1
+true 0          237          163
+true 1          111          477
+
+              precision    recall  f1-score   support
+
+           0       0.68      0.59      0.63       400
+           1       0.75      0.81      0.78       588
+
+    accuracy                           0.72       988
+   macro avg       0.71      0.70      0.71       988
+weighted avg       0.72      0.72      0.72       988
+
+
+Scoreboard:
+            run    model  tuned feature_selection recency_weights train_window  roc_auc   std  untuned  floor    f1  f1_floor  threshold
+20261220_020938 catboost   True     kbest_f, k 32             off          all    0.786 0.024    0.774  0.500 0.752     0.711      0.430

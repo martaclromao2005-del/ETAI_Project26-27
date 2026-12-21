@@ -1,0 +1,51 @@
+Run: regression_20261211_154911  (task: regression)
+Model: decision_tree  params={'random_state': 42}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: off
+Recency weights: off
+Tuning: off
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold  train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error     r2
+    1 -0.000   -2638.252 2638.252                    -2638.252                -1737.322 -0.489
+    2 -0.000   -2854.406 2854.406                    -2854.406                -1869.899 -0.189
+    3 -0.000   -2257.707 2257.707                    -2257.707                -1461.247 -0.289
+    4 -0.000   -2504.796 2504.796                    -2504.796                -1553.819  0.278
+    5 -0.000   -2711.101 2711.101                    -2711.101                -1716.211  0.023
+
+                                 mean     std
+neg_root_mean_squared_error -2593.252 226.125
+neg_mean_absolute_error     -1667.700 160.994
+r2                             -0.133   0.295
+
+neg_root_mean_squared_error: train-validation gap mean = +2593.252
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 2601.94   MAE = 1668.25   R2 = -0.059
+  mean bias (pred - true) = -148.12   RMSE on log1p scale = 1.662
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2614.7  MAE=1683.9  R2=-0.055  bias=-148.2
+  1          n=77     mean spend=1105.4  RMSE=2194.2  MAE=1209.0  R2=-0.691  bias=-146.6
+
+Final model: decision_tree refit on all 2799 development rows.
+
+Locked test set (506 returning customers):
+  RMSE = 3117.71   MAE = 1696.65   R2 = 0.027
+  mean bias (pred - true) = +98.35   RMSE on log1p scale = 1.555
+
+Scoreboard:
+            run                  model  tuned feature_selection recency_weights  neg_root_mean_squared_error     std   untuned     floor      mae     r2
+20261211_121441 hist_gradient_boosting  False               off             off                    -1924.840 239.190 -1924.840 -2557.415 1219.980  0.383
+20261211_123243 hist_gradient_boosting  False               off             off                    -1924.840 239.190 -1924.840 -2557.415 1219.980  0.383
+20261211_154911          decision_tree  False               off             off                    -2593.252 226.125 -2593.252 -2557.415 1667.700 -0.133

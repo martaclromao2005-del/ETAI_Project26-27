@@ -1,0 +1,172 @@
+Run: regression_20261220_115550  (task: regression)
+Model: xgboost  params={'n_estimators': 265, 'learning_rate': 0.06265, 'max_depth': 1, 'min_child_weight': 52.85, 'subsample': 0.9062, 'colsample_bytree': 0.5679, 'reg_lambda': 1.099, 'reg_alpha': 2.089, 'random_state': 42, 'n_jobs': -1}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: rfe, k 10 (inside the pipeline)
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'n_estimators': 265, 'learning_rate': 0.06265, 'max_depth': 1, 'min_child_weight': 52.85, 'subsample': 0.9062, 'colsample_bytree': 0.5679, 'reg_lambda': 1.099, 'reg_alpha': 2.089, 'random_state': 42, 'n_jobs': -1}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2
+    1 -1284.786   -2066.227 781.441                    -2066.227                -1285.160 0.087
+    2 -1503.527   -2170.346 666.818                    -2170.346                -1440.724 0.312
+    3 -1600.046   -1658.221  58.176                    -1658.221                -1231.505 0.304
+    4 -1634.946   -2262.102 627.156                    -2262.102                -1335.852 0.411
+    5 -1717.917   -1972.282 254.365                    -1972.282                -1151.436 0.483
+
+                                 mean     std
+neg_root_mean_squared_error -2025.836 232.564
+neg_mean_absolute_error     -1288.935 108.926
+r2                              0.320   0.150
+
+neg_root_mean_squared_error: train-validation gap mean = +477.591
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation     gap  neg_root_mean_squared_error  neg_mean_absolute_error    r2  inner_best  model__n_estimators  model__learning_rate  model__max_depth  model__min_child_weight  model__subsample  model__colsample_bytree  model__reg_lambda  model__reg_alpha  select__n_features_to_select
+    1 -1309.016   -2106.556 797.541                    -2106.556                -1301.477 0.051   -1503.010                  102                 0.019                 4                   30.273             0.559                    0.633              0.155             0.002                            19
+    2 -1348.985   -2174.135 825.150                    -2174.135                -1391.750 0.310   -1672.533                  327                 0.011                 5                   52.210             0.821                    0.503              0.021             0.118                            25
+    3 -1339.268   -1622.974 283.706                    -1622.974                -1188.941 0.334   -1784.765                  381                 0.014                 3                   23.951             0.521                    0.900              0.451             0.287                            33
+    4 -1627.278   -2157.261 529.983                    -2157.261                -1278.452 0.465   -1934.360                  481                 0.017                 1                   11.335             0.581                    0.921              0.612             4.759                            22
+    5 -1576.000   -2010.186 434.185                    -2010.186                -1284.080 0.463   -1974.059                  227                 0.100                 1                   21.907             0.546                    0.649              5.402             1.986                            27
+
+                                 mean     std
+neg_root_mean_squared_error -2014.222 227.843
+neg_mean_absolute_error     -1288.940  72.216
+r2                              0.324   0.169
+
+neg_root_mean_squared_error: train-validation gap mean = +574.113
+
+Tuning on the whole development set (50 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__n_estimators': 265, 'model__learning_rate': 0.06265285501888417, 'model__max_depth': 1, 'model__min_child_weight': 52.847363237489795, 'model__subsample': 0.9061838598512384, 'model__colsample_bytree': 0.567888445952203, 'model__reg_lambda': 1.098824491740708, 'model__reg_alpha': 2.088856610640631, 'select__n_features_to_select': 38}
+Best mean CV score:   -1944.631  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__colsample_bytree  model__learning_rate  model__max_depth  model__min_child_weight  model__n_estimators  model__reg_alpha  model__reg_lambda  model__subsample  select__n_features_to_select     std
+    48                         -1944.631                    0.568                 0.063                 1                   52.847                  265             2.089              1.099             0.906                            38 275.249
+    40                         -1946.133                    0.596                 0.047                 1                   48.970                  319             1.397              4.796             0.864                            33 272.608
+    22                         -1949.999                    0.529                 0.059                 1                   56.548                  263             1.861              9.280             0.876                            38 271.412
+    27                         -1950.914                    0.584                 0.073                 1                   66.394                  255             0.804              1.927             0.933                            39 276.062
+    44                         -1952.309                    0.531                 0.060                 1                   49.832                  208             4.378              6.224             0.916                            35 268.288
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1773.745
+  honest score on the outer folds (validation)     mean = -2014.222
+  optimism = +240.477   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 2023.82   MAE = 1289.02   R2 = 0.359
+  mean bias (pred - true) = -130.93   RMSE on log1p scale = 1.296
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2037.9  MAE=1302.8  R2=0.359  bias=-125.7
+  1          n=77     mean spend=1105.4  RMSE=1557.2  MAE=885.6  R2=0.148  bias=-285.3
+
+Final model: xgboost refit on 2799 development rows (all years).
+Features kept: 38 of 50: numeric__customer_tenure_days, numeric__purchase_count_90d, numeric__purchase_count_180d, numeric__purchase_count_365d, numeric__invoice_count_current_purchase, numeric__days_since_previous_purchase, numeric__prior_mean_gap_days, numeric__prior_std_gap_days, numeric__purchase_month, numeric__discount_rate, numeric__overdue_ratio, numeric__purchase_frequency, numeric__spend_volatility, numeric__recency_score, numeric__purchase_rate, numeric__spend_ratio_90_365, log__total_amount_due, log__shipping_cost, log__line_discount, log__detail_count, log__prior_mean_purchase_value, log__prior_std_purchase_value, log__prior_min_purchase_value, log__prior_max_purchase_value, log__spend_per_detail, log__value_per_invoice, log__avg_spend_per_purchase, log__spend_per_year, knn__spend_30d, knn__spend_90d, knn__spend_180d, knn__spend_365d, knn__prior_total_spend, flags__is_first_purchase, flags__has_shipping, flags__has_discount, flags__spend_365d_was_missing, flags__payment_type_was_missing
+
+Locked test set (506 returning customers):
+  RMSE = 2203.62   MAE = 1159.77   R2 = 0.514
+  mean bias (pred - true) = -106.13   RMSE on log1p scale = 1.180
+
+Scoreboard:
+            run                  model  tuned features            feature_selection encoder   scaler       imputer  outliers recency_weights train_window  neg_root_mean_squared_error     std  config_params     floor      mae     r2
+20261211_121441 hist_gradient_boosting  False        ?                          off  target   robust             ?         ?             off          all                    -1924.840 239.190      -1924.840 -2557.415 1219.980  0.383
+20261211_123243 hist_gradient_boosting  False        ?                          off  target   robust             ?         ?             off          all                    -1924.840 239.190      -1924.840 -2557.415 1219.980  0.383
+20261215_115334 hist_gradient_boosting  False        ?                          off  target   robust             ?         ?             off          all                    -1924.840 239.190      -1924.840 -2557.415 1219.980  0.383
+20261215_131248 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off           6y                    -1936.126 260.203      -1928.007 -2556.679 1221.953  0.375
+20261220_045255 hist_gradient_boosting   True       17                          off  target   robust        median winsorize             off           6y                    -1936.126 260.203      -1928.007 -2556.679 1221.953  0.375
+20261220_044910 hist_gradient_boosting   True       17                          off  target   robust           knn winsorize             off          all                    -1941.232 247.287      -1926.154 -2557.415 1221.794  0.371
+20261220_045104 hist_gradient_boosting   True       17                          off  target   robust        median      none             off          all                    -1942.363 261.315      -1924.840 -2557.415 1221.254  0.371
+20261215_152826      gradient_boosting  False        ?                          off  target   robust             ?         ?             off           4y                    -1943.355 240.528      -1943.355 -2552.821 1242.061  0.371
+20261220_053900                xgboost   True       17                          off  target   robust           knn winsorize             off          all                    -1945.469 255.539      -1940.147 -2557.415 1221.940  0.368
+20261220_044817 hist_gradient_boosting   True       17                          off  target   robust          mean winsorize             off          all                    -1945.490 251.596      -1924.174 -2557.415 1216.455  0.369
+20261220_044238 hist_gradient_boosting   True       17                          off   count   robust        median winsorize             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261220_043711 hist_gradient_boosting   True       17                          off  onehot   robust        median winsorize             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261220_043952 hist_gradient_boosting   True       17                          off ordinal   robust        median winsorize             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261211_170930 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261215_120237 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261216_142818 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261220_004725 hist_gradient_boosting   True       17                          off  target   robust        median winsorize             off          all                    -1947.111 262.566      -1924.840 -2557.415 1221.762  0.369
+20261220_054009                xgboost   True       17                          off  target   robust     iterative winsorize             off          all                    -1947.407 242.755      -1939.099 -2557.415 1227.726  0.367
+20261220_054135                xgboost   True       17                          off  target   robust random_forest winsorize             off          all                    -1948.976 249.894      -1939.995 -2557.415 1234.056  0.362
+20261220_051049      gradient_boosting   True       17                          off  target   robust        median      none             off          all                    -1950.928 265.384      -1945.067 -2557.415 1235.060  0.363
+20261220_053521                xgboost   True       17                          off  target   robust          mean winsorize             off          all                    -1951.017 247.616      -1940.456 -2557.415 1227.433  0.363
+20261220_044623 hist_gradient_boosting   True       17                          off  target standard        median winsorize             off          all                    -1952.682 250.469      -1924.840 -2557.415 1224.644  0.365
+20261220_044629 hist_gradient_boosting   True       17                          off  target   minmax        median winsorize             off          all                    -1952.682 250.469      -1924.840 -2557.415 1224.644  0.365
+20261220_044531 hist_gradient_boosting   True       17                          off  target     none        median winsorize             off          all                    -1952.682 250.469      -1924.840 -2557.415 1224.644  0.365
+20261220_050712      gradient_boosting   True       17                          off  target   minmax        median winsorize             off          all                    -1953.638 259.625      -1945.013 -2557.415 1236.433  0.361
+20261220_004505      gradient_boosting   True       17                          off  target   robust        median winsorize             off          all                    -1953.665 259.567      -1945.067 -2557.415 1236.463  0.361
+20261211_164449      gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all                    -1953.665 259.567      -2019.197 -2557.415 1236.463  0.361
+20261220_050227      gradient_boosting   True       17                          off  onehot   robust        median winsorize             off          all                    -1953.665 259.567      -1945.067 -2557.415 1236.463  0.361
+20261220_050517      gradient_boosting   True       17                          off  target     none        median winsorize             off          all                    -1953.665 259.567      -1945.067 -2557.415 1236.463  0.361
+20261220_050227      gradient_boosting   True       17                          off ordinal   robust        median winsorize             off          all                    -1953.665 259.567      -1945.067 -2557.415 1236.463  0.361
+20261220_050449      gradient_boosting   True       17                          off   count   robust        median winsorize             off          all                    -1953.665 259.567      -1945.067 -2557.415 1236.463  0.361
+20261220_050517      gradient_boosting   True       17                          off  target standard        median winsorize             off          all                    -1953.667 259.567      -1945.057 -2557.415 1236.462  0.361
+20261220_054524                xgboost   True       17                          off  target   robust        median winsorize             off           4y                    -1957.273 256.704      -1931.436 -2552.821 1227.992  0.360
+20261220_054546                xgboost   True       17                          off  target   robust        median winsorize             off           6y                    -1957.799 252.219      -1933.446 -2556.679 1231.788  0.359
+20261220_054243                xgboost   True       17                          off  target   robust        median      none             off          all                    -1957.799 271.798      -1934.626 -2557.415 1230.343  0.361
+20261220_051211      gradient_boosting   True       17                          off  target   robust        median winsorize             off           6y                    -1959.310 261.470      -1949.585 -2556.679 1235.524  0.358
+20261220_051005      gradient_boosting   True       17                          off  target   robust random_forest winsorize             off          all                    -1960.549 261.687      -1945.929 -2557.415 1235.148  0.357
+20261220_004823                xgboost   True       17                          off  target   robust        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261220_053330                xgboost   True       17                          off  target standard        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261220_053435                xgboost   True       17                          off  target   minmax        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261220_052911                xgboost   True       17                          off  target     none        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261220_052817                xgboost   True       17                          off   count   robust        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261220_052302                xgboost   True       17                          off  onehot   robust        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261220_052351                xgboost   True       17                          off ordinal   robust        median winsorize             off          all                    -1960.720 253.029      -1944.575 -2557.415 1229.445  0.357
+20261212_100318                xgboost   True        ?                          off  target   robust             ?         ?             off          all                    -1960.720 253.029      -2080.462 -2557.415 1229.445  0.357
+20261220_045029 hist_gradient_boosting   True       17                          off  target   robust random_forest winsorize             off          all                    -1963.457 268.033      -1928.164 -2557.415 1232.066  0.360
+20261220_044912 hist_gradient_boosting   True       17                          off  target   robust     iterative winsorize             off          all                    -1964.964 252.791      -1926.504 -2557.415 1232.652  0.358
+20261220_050742      gradient_boosting   True       17                          off  target   robust           knn winsorize             off          all                    -1967.398 265.730      -1945.075 -2557.415 1230.405  0.354
+20261211_161334  oblique_random_forest   True        ?                          off  target   robust             ?         ?             off          all                    -1968.682 258.807      -1972.084 -2557.415 1227.093  0.352
+20261220_003757  oblique_random_forest   True       17                          off  target   robust        median winsorize             off          all                    -1968.682 258.807      -1958.360 -2557.415 1227.093  0.352
+20261220_050740      gradient_boosting   True       17                          off  target   robust          mean winsorize             off          all                    -1969.332 273.312      -1942.363 -2557.415 1239.303  0.354
+20261215_153002      gradient_boosting   True        ?                          off  target   robust             ?         ?             off           4y                    -1971.746 255.059      -1943.355 -2552.821 1236.805  0.351
+20261220_051053      gradient_boosting   True       17                          off  target   robust        median winsorize             off           4y                    -1971.746 255.059      -1943.355 -2552.821 1236.805  0.351
+20261220_050937      gradient_boosting   True       17                          off  target   robust     iterative winsorize             off          all                    -1974.795 264.826      -1938.285 -2557.415 1246.569  0.350
+20261220_003713          random_forest   True       17                          off  target   robust        median winsorize             off          all                    -1981.169 257.923      -1972.855 -2557.415 1228.730  0.350
+20261211_160401          random_forest   True        ?                          off  target   robust             ?         ?             off          all                    -1981.190 257.943      -1999.783 -2557.415 1228.759  0.350
+20261220_005019               lightgbm   True       17                          off  target   robust        median winsorize             off          all                    -1984.446 271.636      -1900.758 -2557.415 1251.816  0.338
+20261212_102254               lightgbm   True        ?                          off  target   robust             ?         ?             off          all                    -1984.446 271.636      -2036.149 -2557.415 1251.816  0.338
+20261215_133206 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off           4y                    -1988.317 255.621      -1957.916 -2552.821 1245.344  0.346
+20261220_045158 hist_gradient_boosting   True       17                          off  target   robust        median winsorize             off           4y                    -1988.317 255.621      -1957.916 -2552.821 1245.344  0.346
+20261220_005131               catboost   True       17                          off  target   robust        median winsorize             off          all                    -1999.745 304.307      -1966.382 -2557.415 1241.552  0.332
+20261212_103722               catboost   True        ?                          off  target   robust             ?         ?             off          all                    -1999.745 304.307      -2007.683 -2557.415 1241.552  0.332
+20261212_104914               catboost   True        ?                          off  target   robust             ?         ?             off          all                    -1999.745 304.307      -2007.683 -2557.415 1241.552  0.332
+20261220_060056                xgboost   True   50->38                    rfe, k 38  target   robust        median winsorize             off          all                    -2014.222 227.843      -2018.405 -2557.415 1288.940  0.324
+20261220_100007                xgboost   True   50->38                    rfe, k 38  target   robust        median winsorize             off          all                    -2014.222 227.843      -2025.836 -2557.415 1288.940  0.324
+20261220_115550                xgboost   True   50->38                    rfe, k 38  target   robust        median winsorize             off          all                    -2014.222 227.843      -2025.836 -2557.415 1288.940  0.324
+20261220_113433                xgboost   True   50->38                    rfe, k 38  target   robust        median winsorize             off          all                    -2014.222 227.843      -2025.836 -2557.415 1288.940  0.324
+20261220_051340      gradient_boosting   True   50->31            vote, min_votes 1  target   robust        median winsorize             off          all                    -2027.977 277.412      -2045.716 -2557.415 1284.621  0.316
+20261220_051900      gradient_boosting   True   50->33                    rfe, k 33  target   robust        median winsorize             off          all                    -2034.847 250.592      -2051.076 -2557.415 1310.879  0.312
+20261220_052255      gradient_boosting   True   50->25 from_model, threshold median  target   robust        median winsorize             off          all                    -2043.063 267.833      -2126.516 -2557.415 1301.656  0.305
+20261220_003623                  ridge   True       17                          off  target   robust        median winsorize             off          all                    -2050.292 264.292      -2036.003 -2557.415 1301.121  0.302
+20261220_055114                xgboost   True   50->31            vote, min_votes 1  target   robust        median winsorize             off          all                    -2050.393 300.389      -2034.577 -2557.415 1286.918  0.299
+20261220_045523 hist_gradient_boosting   True   50->31            vote, min_votes 1  target   robust        median winsorize             off          all                    -2072.674 291.040      -1998.817 -2557.415 1296.203  0.289
+20261220_045858 hist_gradient_boosting   True   50->28                    rfe, k 28  target   robust        median winsorize             off          all                    -2074.587 292.321      -2001.646 -2557.415 1327.280  0.291
+20261220_060346                xgboost   True   50->25 from_model, threshold median  target   robust        median winsorize             off          all                    -2075.204 306.646      -2031.418 -2557.415 1315.614  0.290
+20261220_055353                xgboost   True   50->40                kbest_f, k 40  target   robust        median winsorize             off          all                    -2076.425 295.368      -2200.601 -2557.415 1323.987  0.285
+20261220_055616                xgboost   True   50->40      kbest_mutual_info, k 40  target   robust        median winsorize             off          all                    -2079.024 268.899      -2211.266 -2557.415 1337.045  0.278
+20261220_051325      gradient_boosting   True       50                          off  target   robust        median winsorize             off          all                    -2084.804 319.621      -2150.623 -2557.415 1320.874  0.281
+20261220_045554 hist_gradient_boosting   True   50->28                kbest_f, k 28  target   robust        median winsorize             off          all                    -2085.592 246.932      -2123.607 -2557.415 1340.865  0.274
+20261220_051819      gradient_boosting   True   50->18      kbest_mutual_info, k 18  target   robust        median winsorize             off          all                    -2090.782 291.134      -2219.208 -2557.415 1357.371  0.276
+20261220_051504      gradient_boosting   True   50->26                kbest_f, k 26  target   robust        median winsorize             off          all                    -2091.799 226.222      -2252.040 -2557.415 1360.819  0.271
+20261220_054854                xgboost   True       50                          off  target   robust        median winsorize             off          all                    -2097.065 296.013      -2115.428 -2557.415 1328.088  0.276
+20261220_045737 hist_gradient_boosting   True   50->37      kbest_mutual_info, k 37  target   robust        median winsorize             off          all                    -2098.573 311.135      -2139.433 -2557.415 1344.101  0.273
+20261220_045913 hist_gradient_boosting   True   50->25 from_model, threshold median  target   robust        median winsorize             off          all                    -2101.573 354.423      -2026.815 -2557.415 1321.407  0.261
+20261211_162925               adaboost   True        ?                          off  target   robust             ?         ?             off          all                    -2106.004 225.305      -2307.003 -2557.415 1449.033  0.263
+20261220_004314               adaboost   True       17                          off  target   robust        median winsorize             off          all                    -2106.004 225.305      -2106.587 -2557.415 1449.033  0.263
+20261220_045349 hist_gradient_boosting   True       50                          off  target   robust        median winsorize             off          all                    -2115.201 327.247      -2096.474 -2557.415 1320.733  0.265
+20261211_155949          decision_tree   True        ?                          off  target   robust             ?         ?             off          all                    -2115.619 241.664      -2593.252 -2557.415 1319.635  0.259
+20261220_003703          decision_tree   True       17                          off  target   robust        median winsorize             off          all                    -2115.619 241.664      -2097.924 -2557.415 1319.635  0.259
+20261211_154911          decision_tree  False        ?                          off  target   robust             ?         ?             off          all                    -2593.252 226.125      -2593.252 -2557.415 1667.700 -0.133

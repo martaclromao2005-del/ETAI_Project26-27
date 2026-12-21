@@ -1,0 +1,109 @@
+Run: classification_20261117_170532  (task: classification)
+Model: hist_gradient_boosting  params={'max_iter': 300, 'learning_rate': 0.05, 'max_leaf_nodes': 31, 'random_state': 42}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: VoteSelector, min_votes=2 (inside the pipeline)
+Tuning: Optuna, 30 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'max_iter': 300, 'learning_rate': 0.05, 'max_leaf_nodes': 31, 'random_state': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation   gap  roc_auc  average_precision    f1  accuracy
+    1  0.971       0.722 0.249    0.722              0.786 0.672     0.641
+    2  0.975       0.736 0.240    0.736              0.777 0.692     0.681
+    3  0.971       0.752 0.219    0.752              0.827 0.719     0.675
+    4  0.967       0.785 0.182    0.785              0.828 0.723     0.713
+    5  0.962       0.734 0.227    0.734              0.777 0.668     0.662
+
+                   mean   std
+roc_auc           0.746 0.024
+average_precision 0.799 0.026
+f1                0.695 0.026
+accuracy          0.674 0.026
+
+roc_auc: train-validation gap mean = +0.223
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation   gap  roc_auc  average_precision    f1  accuracy  inner_best  model__max_iter  model__learning_rate  model__max_leaf_nodes  model__min_samples_leaf  model__l2_regularization  select__min_votes
+    1  0.972       0.770 0.202    0.770              0.829 0.749     0.706       0.669               66                 0.101                     46                        5                     0.000                  1
+    2  0.818       0.787 0.031    0.787              0.818 0.728     0.704       0.748              252                 0.018                      2                        7                     0.032                  2
+    3  0.823       0.735 0.088    0.735              0.822 0.703     0.666       0.775              477                 0.013                      2                       21                     0.003                  1
+    4  0.818       0.805 0.013    0.805              0.841 0.746     0.741       0.768              487                 0.034                      2                        9                     0.006                  2
+    5  0.829       0.777 0.052    0.777              0.804 0.693     0.699       0.786              341                 0.110                      2                       21                     0.138                  2
+
+                   mean   std
+roc_auc           0.775 0.026
+average_precision 0.823 0.014
+f1                0.724 0.025
+accuracy          0.703 0.027
+
+roc_auc: train-validation gap mean = +0.077
+
+Tuning on the whole development set (30 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__max_iter': 275, 'model__learning_rate': 0.03441901805298493, 'model__max_leaf_nodes': 2, 'model__min_samples_leaf': 9, 'model__l2_regularization': 3.7034819510309722e-06, 'select__min_votes': 2}
+Best mean CV score:   0.782  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__l2_regularization  model__learning_rate  model__max_iter  model__max_leaf_nodes  model__min_samples_leaf  select__min_votes   std
+    26         0.782                     0.000                 0.034              275                      2                        9                  2 0.015
+    15         0.782                     0.000                 0.021              384                      3                       14                  2 0.012
+    16         0.782                     0.000                 0.028              209                      3                       19                  2 0.014
+    17         0.782                     0.000                 0.022              300                      2                       34                  2 0.016
+     2         0.782                     0.000                 0.023              302                      3                        9                  2 0.013
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.749
+  honest score on the outer folds (validation)     mean = 0.775
+  optimism = -0.026   -> report the honest one
+
+Out-of-fold predictions, development set (threshold 0.5):
+
+        predicted 0  predicted 1
+true 0         1388          596
+true 1          719         1726
+
+              precision    recall  f1-score   support
+
+           0       0.66      0.70      0.68      1984
+           1       0.74      0.71      0.72      2445
+
+    accuracy                           0.70      4429
+   macro avg       0.70      0.70      0.70      4429
+weighted avg       0.71      0.70      0.70      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.769  recall=0.73  FPR=0.33
+  1          n=332    base rate=0.27  AUC=0.572  recall=0.07  FPR=0.06
+
+Final model: hist_gradient_boosting refit on all 5312 development rows.
+Features kept: 9 of 56: numeric__prior_purchase_count, numeric__purchase_count_90d, numeric__purchase_count_180d, numeric__purchase_count_365d, numeric__prior_mean_gap_days, numeric__margin_rate, numeric__purchases_per_year, log__spend_365d, categorical__postal_code
+
+Locked test set (988 rows, threshold 0.5): ROC AUC = 0.806  average precision = 0.862  F1 = 0.746  accuracy = 0.723
+
+Confusion matrix and report (threshold 0.5):
+
+        predicted 0  predicted 1
+true 0          312           88
+true 1          186          402
+
+              precision    recall  f1-score   support
+
+           0       0.63      0.78      0.69       400
+           1       0.82      0.68      0.75       588
+
+    accuracy                           0.72       988
+   macro avg       0.72      0.73      0.72       988
+weighted avg       0.74      0.72      0.73       988
+
+
+Scoreboard:
+            run                  model  tuned feature_selection  roc_auc   std  untuned  floor
+20261117_170532 hist_gradient_boosting   True       min_votes 2    0.775 0.026    0.746  0.500

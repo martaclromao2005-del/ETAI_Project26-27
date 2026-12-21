@@ -1,0 +1,83 @@
+Run: regression_20261221_013351  (task: regression)
+Model: catboost  params={'iterations': 330, 'learning_rate': 0.01511, 'depth': 4, 'l2_leaf_reg': 1.182, 'random_seed': 42}  log_target=False
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['neg_root_mean_squared_error', 'neg_mean_absolute_error', 'r2']  selection metric: neg_root_mean_squared_error
+Feature selection: rfe, k 10 (inside the pipeline)
+Recency weights: off
+Tuning: Optuna, 50 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'iterations': 330, 'learning_rate': 0.01511, 'depth': 4, 'l2_leaf_reg': 1.182, 'random_seed': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error     r2
+    1  -923.089   -2203.465 1280.375                    -2203.465                -1354.932 -0.039
+    2 -1290.599   -2150.648  860.050                    -2150.648                -1453.479  0.325
+    3 -1452.103   -1747.534  295.430                    -1747.534                -1266.230  0.227
+    4 -1486.619   -2069.581  582.961                    -2069.581                -1281.172  0.507
+    5 -1593.604   -2035.274  441.670                    -2035.274                -1183.443  0.449
+
+                                 mean     std
+neg_root_mean_squared_error -2041.300 177.052
+neg_mean_absolute_error     -1307.851 101.668
+r2                              0.294   0.215
+
+neg_root_mean_squared_error: train-validation gap mean = +692.097
+
+No-model floor (dummy, same folds): neg_root_mean_squared_error = -2557.415
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: neg_root_mean_squared_error)
+
+ fold     train  validation      gap  neg_root_mean_squared_error  neg_mean_absolute_error     r2  inner_best  model__iterations  model__learning_rate  model__depth  model__l2_leaf_reg  select__n_features_to_select
+    1  -878.021   -2198.327 1320.306                    -2198.327                -1363.940 -0.034   -1468.788                121                 0.041             7               4.161                            16
+    2 -1344.684   -2162.072  817.389                    -2162.072                -1406.901  0.318   -1701.523                109                 0.054             3               8.833                            16
+    3 -1353.869   -1664.728  310.860                    -1664.728                -1197.850  0.299   -1816.935                148                 0.062             3               8.026                            27
+    4 -1287.070   -2160.951  873.881                    -2160.951                -1284.714  0.463   -1950.280                505                 0.019             4               7.801                            27
+    5 -1373.116   -2467.913 1094.797                    -2467.913                -1492.185  0.190   -1995.851                394                 0.032             3               8.063                            21
+
+                                 mean     std
+neg_root_mean_squared_error -2130.798 290.394
+neg_mean_absolute_error     -1349.118 112.979
+r2                              0.247   0.185
+
+neg_root_mean_squared_error: train-validation gap mean = +883.446
+
+Tuning on the whole development set (50 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__iterations': 519, 'model__learning_rate': 0.0128789705545423, 'model__depth': 4, 'model__l2_leaf_reg': 1.729608900952796, 'select__n_features_to_select': 40}
+Best mean CV score:   -1966.498  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__depth  model__iterations  model__l2_leaf_reg  model__learning_rate  select__n_features_to_select     std
+    44                         -1966.498             4                519               1.730                 0.013                            40 233.702
+    12                         -1983.931             4                333               1.840                 0.018                            33 255.191
+    29                         -1984.036             4                542               1.101                 0.014                            32 227.536
+    42                         -1985.438             5                587               1.091                 0.010                            39 256.120
+    37                         -1985.490             4                469               1.752                 0.015                            31 246.671
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1786.675
+  honest score on the outer folds (validation)     mean = -2130.798
+  optimism = +344.123   -> report the honest one
+
+Out-of-fold predictions, development set (customers who returned):
+  RMSE = 2147.41   MAE = 1349.80   R2 = 0.278
+  mean bias (pred - true) = -126.80   RMSE on log1p scale = 1.291
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=2256   mean spend=2048.9  RMSE=2163.1  MAE=1365.7  R2=0.278  bias=-119.4
+  1          n=77     mean spend=1105.4  RMSE=1619.9  MAE=884.0  R2=0.078  bias=-344.5
+
+Final model: catboost refit on 2799 development rows (all years).
+Features kept: 40 of 50: numeric__customer_tenure_days, numeric__purchase_count_90d, numeric__purchase_count_180d, numeric__purchase_count_365d, numeric__invoice_count_current_purchase, numeric__days_since_previous_purchase, numeric__prior_mean_gap_days, numeric__prior_std_gap_days, numeric__purchase_month, numeric__purchase_dayofweek, numeric__discount_rate, numeric__overdue_ratio, numeric__purchase_frequency, numeric__spend_volatility, numeric__recency_score, numeric__purchase_rate, numeric__spend_ratio_90_365, log__total_amount_due, log__shipping_cost, log__line_discount, log__detail_count, log__prior_mean_purchase_value, log__prior_std_purchase_value, log__prior_min_purchase_value, log__prior_max_purchase_value, log__spend_per_detail, log__value_per_invoice, log__avg_spend_per_purchase, log__spend_per_year, knn__spend_30d, knn__spend_90d, knn__spend_180d, knn__spend_365d, knn__prior_total_spend, flags__is_first_purchase, flags__has_shipping, flags__has_discount, flags__days_since_previous_purchase_was_missing, flags__spend_365d_was_missing, flags__payment_type_was_missing
+
+Locked test set (506 returning customers):
+  RMSE = 2138.51   MAE = 1152.33   R2 = 0.542
+  mean bias (pred - true) = -57.75   RMSE on log1p scale = 1.164
+
+Scoreboard:
+            run    model  tuned features feature_selection encoder scaler imputer  outliers recency_weights train_window  neg_root_mean_squared_error     std  config_params     floor      mae    r2
+20261221_013351 catboost   True   50->40         rfe, k 40  target robust  median winsorize             off          all                    -2130.798 290.394      -2041.300 -2557.415 1349.118 0.247
