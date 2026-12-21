@@ -15,6 +15,7 @@ on the customers who return):
 -> [if explain.enabled: explanations of the saved models (SHAP, LIME, permutation importance) in results/shap/]
 """
 import argparse
+from importlib.resources import path
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ from datetime import datetime
 import joblib
 import numpy as np
 import optuna
+from sklearn import metrics
 import yaml
 from sklearn.base import clone
 from sklearn.metrics import f1_score
@@ -174,19 +176,17 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
         report += "\n\n" + cv_report(final_scores, metrics, selection_metric,
                                      "Nested cross-validation (the tuning procedure, estimated honestly)")
 
-        # The hyperparameters that are kept: the same procedure, once, on all development rows.
+        #The hyperparameters that are kept: the same procedure, once, on all development rows.
         pipeline, study = tune_pipeline(pipeline, X_dev, y_dev, inner_cv, scorers[selection_metric], search_space,
                                         n_trials, tuning_seed, groups=groups, task=task, n_jobs=n_jobs)
-        print("  Chosen hyperparameters:")
-        for name, value in study.best_params.items():
-            short = name.replace("model__", "").replace("regressor__", "")
-            print(f"    {short:<28s} {value:.4g}" if isinstance(value, float) else f"    {short:<28s} {value}")
+        print("  Hyperparameter tuning completed.")
         report += "\n\n" + tuning_report(study, final_scores, selection_metric)
-
-    print(f"\nAll metrics ({'tuned model' if tuning_enabled else 'default hyperparameters'}, mean ± std)")
+    print("\nCross-Validation Results:")
     for name in metrics:
-        print(f"  {name:<28s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
-
+        mean = final_scores[name].mean()
+        std = final_scores[name].std(ddof=1)
+        print(f"  {name}: {mean:.3f} ± {std:.3f}")
+    
     # Out-of-fold reports (the earliest development rows are never validated, hence the mask)
     seen = np.flatnonzero(oof_mask)
     y_oof, p_oof, X_oof = y_dev.to_numpy()[seen], oof_preds[seen], X_dev.iloc[seen]
@@ -259,11 +259,14 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
                "recency_weights", "train_window", "mean", "std", "config_params", "floor"] + f1_columns]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-    print(f"\nScoreboard (runs of this task on the same data and metric; best first)\n{board}")
+    print("\nEvaluation completed.")
+    print(f"Model: {model_type}")
+    print(f"{selection_metric}: {final_scores['validation'].mean():.3f}")
+    print("Full scoreboard available in the run report.")
     report += f"\n\nScoreboard:\n{board}\n"
 
     path = save_run(results_cfg.get("results_dir", "results"), f"{task}_{run}", config, report, task=task)
-    print(f"\n{refit}\nFull report: {path}")
+    print(f"Full report: {path}")
 
     # The model that predicts: same hyperparameters, refit on every labelled row in the training window (the
     # locked rows included)
@@ -272,6 +275,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
         keep = recent_rows(dates_full, window)
         final = clone(pipeline).fit(X_full[keep], y_full[keep], **date_fit_params(pipeline, dates_full[keep]))
     final.set_params(memory=None)
+    print("\nFinal model trained successfully.")
     return final, threshold
 
 
@@ -386,21 +390,23 @@ def main():
         out_cfg.get("submission_path", "results/submission.csv"), extras_test=extras_kaggle,
         clf_proba=clf_pipe.predict_proba(X_kaggle)[:, 1], reg_pred=reg_pipe.predict(X_kaggle),
         data_config=data_cfg, threshold=threshold)
-    print(f"\nSaved Kaggle submission to {out_cfg.get('submission_path', 'results/submission.csv')} "
-          f"({len(preds)} rows, {int(preds[target_clf].sum())} predicted to return)")
+    print("\n========== PREDICTIONS ==========")
+    print(f"Total purchases: {len(preds)}")
+    print(f"Predicted to return: {int(preds[target_clf].sum())}")
+    print(f"Submission saved to: {out_cfg.get('submission_path', 'results/submission.csv')}")
 
-    # 5. Explanations of the saved models (SHAP, LIME, permutation importance). They only read the models, so they
-    #    change no result; `explain.enabled: false` in config.yaml skips them.
+    # 5. Explainability
     if (config.get("explain") or {}).get("enabled", False):
-        from src.explanation import run_explanations       # imported here: shap/lime load only when needed
-        print("\nExplanations (permutation importance, SHAP, LIME) ...", flush=True)
+        from src.explanation import run_explanations
+
+        print("\n========== EXPLAINABILITY ==========")
         run_explanations(config)
 
     # 6. Open-Ended Analysis
     if set(tasks) == {"classification", "regression"}:
         from src.open_ended import run_open_ended
 
-        print("\nRunning Open-Ended Analysis...")
+        print("\n========== OPEN-ENDED ANALYSIS ==========")
         run_open_ended(run)
 
 

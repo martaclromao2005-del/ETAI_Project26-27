@@ -17,3 +17,5 @@ pillow==13.0.0
 seaborn==0.13.2
 statsmodels==0.15.0
 ipykernel==7.4.0
+# App
+streamlit==1.68.0
