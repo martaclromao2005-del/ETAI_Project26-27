@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from src.evaluate import train_window
-from src.model import build_selector, enabled_for, selection_label
+from src.model import build_selector, enabled_for, selection_label, value_for
 
 
 def save_scores(path: str, row: dict) -> pd.DataFrame:
@@ -27,7 +27,7 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str, task: s
 
     cv, model, evaluation = config["cv"], config["model"][task], config["evaluation"][task]
     tuning = config.get("tuning", {})
-    tuning_line = (f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} inner folds, nested CV  "
+    tuning_line = (f"Optuna, {value_for(tuning['n_trials'], task)} trials x {tuning['n_splits']} inner folds, nested CV  "
                    f"random_state={tuning['random_state']}" if enabled_for(tuning.get("enabled"), task) else "off")
     selection = config.get("feature_selection") or {}
     selection_line = (f"{selection_label(build_selector(selection, task))} (inside the pipeline)"
