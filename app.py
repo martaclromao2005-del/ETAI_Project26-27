@@ -5,16 +5,18 @@ Run from the project root, after `python main.py` has saved the models:
     streamlit run app.py
 
 Four pages:
-  Client Interface     one purchase (typed in or from a JSON file): predictions + waterfall explanation
-  Commercial Overview  all purchases of test.csv, with filters and the customer clusters (open-ended part 1)
-  Errors               reliability by customer type (open-ended part 2: results/open_ended/*.csv)
-  Explainability       global SHAP / permutation plots from results/shap/
+  Client Interface     one new purchase (typed in or from a JSON file): predictions from the saved models,
+                       history of the customer loaded automatically, waterfall of the features the models use
+  Commercial Overview  results/open_ended/customer_segments.csv (made by open_ended.py from the predictions of
+                       the test file), with filters and the customer clusters
+  Errors               results/open_ended/*_reliability.csv (open_ended.py): reliability by customer type
+  Explainability       the plots made by src.explanation in results/shap/
 
-It follows the same path as main.py (load_data -> prepare_dataset -> split_features_target) and uses the
-fitted pipelines saved in models/. It never retrains anything.
+Nothing is retrained here: the app only reads what the other parts of the project saved.
 """
 import json
 import os
+import re
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -35,6 +37,8 @@ from src.preprocessing import prepare_dataset, split_features_target  # noqa: E4
 
 st.set_page_config(page_title="Everything & Then Some", page_icon="📦", layout="wide")
 alt.data_transformers.disable_max_rows()
+
+SEGMENTS_CSV = "results/open_ended/customer_segments.csv"
 
 # ----------------------------------------------------------------------------- style
 ORANGE, DARK, GREY = "#FF7518", "#2B2B2B", "#6B6B6B"
@@ -81,26 +85,28 @@ def card(label: str, value: str, note: str = "") -> str:
             f'<div class="card-note">{note}</div></div>')
 
 
-# Fields of the current purchase shown in the form (first matching raw column name is used)
-CURRENT_FIELDS = {
+# The fields of a NEW purchase (raw columns of test.csv; the first name found is used). Everything about the
+# customer's history is loaded automatically, so it is not asked here.
+MAIN_FIELDS = {                                   # shown directly
     "Total amount due (€)": ["total_amount_due", "Total a Pagar"],
     "Shipping (€)": ["shipping_cost", "Total Portes"],
     "Line discount (€)": ["line_discount", "Total Desc_ Linha"],
     "Global discount (€)": ["global_discount", "Total Desc_ Global"],
     "Number of lines": ["detail_count", "N_ Detalhes"],
 }
-HISTORY_FIELDS = {
-    "Previous purchases": ["prior_purchase_count"],
-    "Invoices in this purchase": ["invoice_count_current_purchase"],
-    "Purchases, 30 days": ["purchase_count_30d"],
-    "Purchases, 90 days": ["purchase_count_90d"],
-    "Purchases, 180 days": ["purchase_count_180d"],
-    "Purchases, 365 days": ["purchase_count_365d"],
-    "Spend, 30 days (€)": ["spend_30d"],
-    "Spend, 90 days (€)": ["spend_90d"],
-    "Spend, 180 days (€)": ["spend_180d"],
-    "Spend, 365 days (€)": ["spend_365d"],
-    "Days since last purchase": ["days_since_previous_purchase"],
+EXTRA_NUMERIC = {                                 # inside "More purchase details"
+    "Gross total (€)": ["gross_total", "Total Bruto"],
+    "Net total (€)": ["net_total", "Total Liquido"],
+    "Tax (€)": ["total_tax", "Total Imp_"],
+    "Cost (€)": ["cost", "Custo"],
+    "Number of invoices": ["invoice_count_current_purchase"],
+}
+CATEGORICAL_FIELDS = {
+    "Payment type": ["payment_type"],
+    "Salesperson": ["salesperson"],
+    "Transport method": ["transport_method"],
+    "Document series": ["document_series"],
+    "Postal area": ["postal_area"],
 }
 FEATURE_LABELS = {
     "purchase_count_30d": "Purchases, last 30 days", "purchase_count_90d": "Purchases, last 90 days",
@@ -122,13 +128,24 @@ FEATURE_LABELS = {
     "spend_per_detail": "Spend per line", "is_first_purchase": "First purchase", "has_shipping": "Has shipping",
     "has_discount": "Has discount", "purchase_month": "Month of purchase", "purchase_dayofweek": "Day of week",
     "payment_type": "Payment type", "salesperson": "Salesperson", "transport_method": "Transport method",
-    "document_series": "Document series", "postal_area": "Postal area", "island": "Island",
-    "municipality": "Municipality", "city": "City", "commercial_region": "Commercial region",
+    "document_series": "Document series", "postal_area": "Postal area",
 }
 
 
 def pretty(name: str) -> str:
     return FEATURE_LABELS.get(name, name.replace("_", " ").capitalize())
+
+
+def feature_label(name: str) -> str:
+    """'num__spend_365d' -> 'Spend, last 365 days'; 'x_was_missing' -> 'X was missing'."""
+    base = str(name).split("__", 1)[-1]
+    if base.endswith("_was_missing"):
+        return pretty(base[: -len("_was_missing")]) + " was missing"
+    return pretty(base)
+
+
+def fmt_date(path: Path) -> str:
+    return datetime.fromtimestamp(path.stat().st_mtime).strftime("%d %b %Y, %H:%M")
 
 
 # ----------------------------------------------------------------------------- loading and predicting
@@ -147,7 +164,7 @@ def load_everything():
     df_train, df_test, clients = load_data(d["train_path"], d["test_path"], d["clients_path"])
     return {
         "config": config, "clf": joblib.load(clf_path), "reg": joblib.load(reg_path), "threshold": threshold,
-        "df_train": df_train, "df_test": df_test, "clients": clients,
+        "df_train": df_train, "df_test": df_test, "clients": clients, "models_dir": models_dir,
         "all_raw": pd.concat([df_train, df_test], ignore_index=True),
     }
 
@@ -162,10 +179,8 @@ def build_features(ctx: dict, raw: pd.DataFrame) -> pd.DataFrame:
 def predict_features(ctx: dict, X: pd.DataFrame) -> pd.DataFrame:
     proba = ctx["clf"].predict_proba(X)[:, 1]
     spend = np.clip(np.asarray(ctx["reg"].predict(X), dtype=float), 0, None)
-    out = pd.DataFrame({"prob_return": proba, "returns": (proba >= ctx["threshold"]).astype(int),
-                        "spend_if_returns": spend})
-    out["expected_spend"] = out["prob_return"] * out["spend_if_returns"]       # probability x predicted spend
-    return out
+    return pd.DataFrame({"prob_return": proba, "returns": (proba >= ctx["threshold"]).astype(int),
+                         "spend_if_returns": spend})
 
 
 def assign_cluster(prob, spend, threshold: float, median_spend: float) -> np.ndarray:
@@ -175,49 +190,51 @@ def assign_cluster(prob, spend, threshold: float, median_spend: float) -> np.nda
                       (prob < threshold) & (spend >= median_spend)], [HV, GP, AR], default=LP)
 
 
-LOCATION_CANDIDATES = ["postal_area"]        # a feature of the models (island, city... are dropped as redundant)
+def older_than(path: Path, reference: Path, margin_seconds: float = 60) -> bool:
+    return path.exists() and reference.exists() and path.stat().st_mtime < reference.stat().st_mtime - margin_seconds
 
 
-def find_location(ctx: dict, raw: pd.DataFrame, X: pd.DataFrame):
-    """The location feature of the models (postal area), from the model inputs."""
-    cust = ctx["config"]["data"]["customer_column"]
-    clients = ctx["clients"]
-    for name in LOCATION_CANDIDATES:
-        s = None
-        if name in X.columns:
-            s = X[name]
-        elif name in raw.columns:
-            s = raw[name]
-        elif name in clients.columns and cust in clients.columns and cust in raw.columns:
-            s = raw[cust].map(clients.drop_duplicates(cust).set_index(cust)[name])
-        if s is not None and 2 <= s.nunique() <= 80:
-            return name, s.fillna("Unknown").astype(str).reset_index(drop=True)
-    return None, None
-
-
-@st.cache_data(show_spinner="Scoring every purchase in test.csv...")
-def score_test() -> dict:
+# ----------------------------------------------------------------------------- clusters of the test file
+@st.cache_data(show_spinner="Loading the clusters...")
+def load_segments(file_time: float) -> dict:
+    """results/open_ended/customer_segments.csv (open_ended.py) + the model features used by the filters."""
     ctx = load_everything()
     cfg = ctx["config"]["data"]
+    seg = pd.read_csv(SEGMENTS_CSV)
+    needed = ["repeat_probability", "spend_if_returns", "expected_spend", "segment"]
+    if any(c not in seg.columns for c in needed):
+        return {"error": f"{SEGMENTS_CSV} must contain: {', '.join(needed)}."}
     raw = ctx["df_test"].reset_index(drop=True)
     X = build_features(ctx, raw).reset_index(drop=True)
-    preds = predict_features(ctx, X)
-    id_cols = [c for c in (cfg["id_column"], cfg["customer_column"]) if c in raw.columns]
-    scored = pd.concat([raw[id_cols], preds], axis=1)
-    median = float(scored["spend_if_returns"].median())
-    scored["cluster"] = assign_cluster(scored["prob_return"], scored["spend_if_returns"], ctx["threshold"], median)
-    scored["first_purchase"] = (pd.to_numeric(X["is_first_purchase"], errors="coerce")
-                                if "is_first_purchase" in X.columns else np.nan)
-    scored["tenure_years"] = (pd.to_numeric(X["customer_tenure_days"], errors="coerce") / 365.25
-                              if "customer_tenure_days" in X.columns else np.nan)
-    loc_name, loc = find_location(ctx, raw, X)
-    scored["location"] = loc.values if loc is not None else None
-    return {"df": scored, "median": median, "location_name": loc_name}
+    feat = pd.DataFrame({cfg["id_column"]: raw[cfg["id_column"]].values})
+    if cfg["customer_column"] in raw.columns:
+        feat[cfg["customer_column"]] = raw[cfg["customer_column"]].values
+    feat["first_purchase"] = (pd.to_numeric(X["is_first_purchase"], errors="coerce")
+                              if "is_first_purchase" in X.columns else np.nan)
+    feat["tenure_years"] = (pd.to_numeric(X["customer_tenure_days"], errors="coerce") / 365.25
+                            if "customer_tenure_days" in X.columns else np.nan)
+    location_name = "postal_area" if "postal_area" in X.columns else None
+    feat["location"] = X["postal_area"].fillna("Unknown").astype(str).values if location_name else None
+    feat = feat[[c for c in feat.columns if c == cfg["id_column"] or c not in seg.columns]]
+    if cfg["id_column"] in seg.columns:
+        df = seg.merge(feat, on=cfg["id_column"], how="left")
+    elif len(seg) == len(feat):
+        df = pd.concat([seg.reset_index(drop=True), feat.drop(columns=[cfg["id_column"]])], axis=1)
+    else:
+        return {"error": f"{SEGMENTS_CSV} has {len(seg)} rows but test.csv has {len(feat)}: run open_ended.py again."}
+    df = df.rename(columns={"repeat_probability": "prob_return", "segment": "cluster"})
+    df["returns"] = (df["prob_return"] >= ctx["threshold"]).astype(int)
+    return {"df": df, "median": float(df["spend_if_returns"].median()), "location_name": location_name}
+
+
+def get_segments():
+    path = Path(SEGMENTS_CSV)
+    return load_segments(path.stat().st_mtime) if path.exists() else None
 
 
 # ----------------------------------------------------------------------------- explanation (Shapley values)
 @st.cache_resource(show_spinner=False)
-def load_background(n_rows: int = 100) -> pd.DataFrame:
+def load_background(n_rows: int = 150) -> pd.DataFrame:
     """Reference purchases for the explanation: a sample of the (cleaned) training rows."""
     ctx = load_everything()
     prepared = prepare_dataset(ctx["df_train"].copy(), ctx["clients"], ctx["config"], training=True)
@@ -225,7 +242,25 @@ def load_background(n_rows: int = 100) -> pd.DataFrame:
     return X.sample(min(n_rows, len(X)), random_state=42).reset_index(drop=True)
 
 
-def shapley_values(predict_fn, x_row: pd.DataFrame, background: pd.DataFrame, n_pairs: int = 20, seed: int = 42):
+def model_inputs(pipe, X: pd.DataFrame):
+    """What the model really sees: the matrix after preprocessing and feature selection, and its feature names."""
+    Z = pipe[:-1].transform(X)
+    if hasattr(Z, "toarray"):
+        Z = Z.toarray()
+    columns = list(Z.columns) if hasattr(Z, "columns") else None
+    Z = np.asarray(Z, dtype=float)
+    try:
+        names = list(pipe.named_steps["prep"].get_feature_names_out())
+        if "select" in pipe.named_steps:
+            names = list(pipe.named_steps["select"].get_feature_names_out(names))
+    except Exception:
+        names = None
+    if names is None or len(names) != Z.shape[1]:
+        names = columns or [f"feature_{i}" for i in range(Z.shape[1])]
+    return Z, names, columns
+
+
+def shapley_values(predict_fn, x: np.ndarray, background: np.ndarray, columns=None, n_pairs: int = 40, seed: int = 42):
     """
     Shapley values of one purchase, estimated by random permutations (the idea behind SHAP, model-agnostic).
     For each random order of the features, start from a reference purchase and switch the features to this
@@ -233,47 +268,38 @@ def shapley_values(predict_fn, x_row: pd.DataFrame, background: pd.DataFrame, n_
     Averaged over many orders (each order is also used in reverse). Contributions add up to
     prediction(this purchase) - average prediction of the reference purchases.
     """
-    cols = list(x_row.columns)
-    n = len(cols)
+    n = len(x)
     rng = np.random.default_rng(seed)
     perms = []
     for _ in range(n_pairs):
         p = rng.permutation(n)
         perms += [p, p[::-1]]
-    perms = np.array(perms)                                            # (M, n): feature order of each pass
+    perms = np.array(perms)                                            # (m, n): feature order of each pass
     m = len(perms)
-    bg = background.iloc[np.repeat(rng.integers(0, len(background), n_pairs), 2)].reset_index(drop=True)
+    bg = background[np.repeat(rng.integers(0, len(background), n_pairs), 2)]
     rank = np.empty_like(perms)                                        # rank[i, j]: when feature j is switched in pass i
     rank[np.arange(m)[:, None], perms] = np.arange(n)[None, :]
-    steps = np.arange(n + 1)
-    data = {}
-    for j, col in enumerate(cols):
-        take_x = rank[:, j][:, None] < steps[None, :]                  # (M, n+1)
-        x_val = np.empty((1, 1), dtype=object)
-        x_val[0, 0] = x_row.iloc[0, j]
-        mixed = np.where(take_x, x_val, bg[col].to_numpy(dtype=object)[:, None])
-        series = pd.Series(mixed.ravel())
-        try:
-            series = series.astype(x_row[col].dtype)
-        except (TypeError, ValueError):
-            pass
-        data[col] = series
-    f = np.asarray(predict_fn(pd.DataFrame(data)), dtype=float).reshape(m, n + 1)
+    take_x = rank[:, None, :] < np.arange(n + 1)[None, :, None]        # (m, n+1, n)
+    mixed = np.where(take_x, x[None, None, :], bg[:, None, :]).reshape(m * (n + 1), n)
+    if columns:
+        mixed = pd.DataFrame(mixed, columns=columns)
+    f = np.asarray(predict_fn(mixed), dtype=float).reshape(m, n + 1)
     phi = np.zeros(n)
     np.add.at(phi, perms, f[:, 1:] - f[:, :-1])
-    return pd.Series(phi / m, index=cols), float(f[:, 0].mean()), float(f[:, -1].mean())
+    return phi / m, float(f[:, 0].mean()), float(f[:, -1].mean())
 
 
 @st.cache_data(show_spinner=False)
 def explain_cached(task: str, x_row: pd.DataFrame):
-    ctx, bg = load_everything(), load_background()
-    if task == "classification":
-        def fn(d):
-            return ctx["clf"].predict_proba(d)[:, 1]
-    else:
-        def fn(d):
-            return ctx["reg"].predict(d)
-    return shapley_values(fn, x_row, bg)
+    """Explanation on the features each saved model uses (all of them for classification, the RFE ones for regression)."""
+    ctx = load_everything()
+    pipe = ctx["clf"] if task == "classification" else ctx["reg"]
+    z, names, columns = model_inputs(pipe, x_row)
+    z_bg, _, _ = model_inputs(pipe, load_background())
+    model = pipe[-1]
+    fn = (lambda d: model.predict_proba(d)[:, 1]) if task == "classification" else (lambda d: model.predict(d))
+    phi, base, pred = shapley_values(fn, z[0], z_bg, columns)
+    return pd.Series(phi, index=names), pd.Series(z[0], index=names), base, pred
 
 
 def fmt_value(v) -> str:
@@ -281,17 +307,17 @@ def fmt_value(v) -> str:
         return "missing"
     if isinstance(v, str):
         return v
-    if isinstance(v, (int, np.integer)):
-        return f"{v:,}"
     try:
         f = float(v)
-        return f"{f:,.0f}" if abs(f) >= 100 else f"{f:,.2f}"
     except (TypeError, ValueError):
         return str(v)
+    if f == int(f) and abs(f) < 1e15:
+        return f"{int(f):,}"
+    return f"{f:,.0f}" if abs(f) >= 100 else f"{f:,.2f}"
 
 
-def waterfall_chart(phi: pd.Series, x_row: pd.DataFrame, base: float, task: str, top: int = 6):
-    """Waterfall: average purchase -> the biggest feature effects -> this purchase."""
+def waterfall_chart(phi: pd.Series, z_row: pd.Series, x_row: pd.DataFrame, base: float, task: str, top: int = 8):
+    """Waterfall: average purchase -> the biggest effects among the model's features -> this purchase."""
     if task == "classification":
         scale, title, axis_title = 100.0, "Why this return probability?", "Probability of returning (%)"
         total = lambda v: f"{v:.0f}%"
@@ -300,16 +326,21 @@ def waterfall_chart(phi: pd.Series, x_row: pd.DataFrame, base: float, task: str,
         scale, title, axis_title = 1.0, "Why this spend?", "Predicted spend if they return (€)"
         total = lambda v: f"€{v:,.0f}"
         step = lambda v: f"{'+' if v >= 0 else '−'}€{abs(v):,.0f}"
+
+    def shown_value(name):                           # the customer's own value, not the scaled one the model gets
+        raw_name = str(name).split("__", 1)[-1]
+        return fmt_value(x_row.iloc[0][raw_name]) if raw_name in x_row.columns else fmt_value(z_row[name])
+
     s = (phi * scale).sort_values(key=np.abs, ascending=False)
     cum = base * scale
     rows = [{"label": "Average purchase", "start": 0.0, "end": cum, "kind": "Total", "text": total(cum)}]
-    for feature, v in s.head(top).items():
-        rows.append({"label": f"{pretty(feature)} = {fmt_value(x_row.iloc[0][feature])}", "start": cum,
-                     "end": cum + v, "kind": "Raises" if v >= 0 else "Lowers", "text": step(v)})
+    for name, v in s.head(top).items():
+        rows.append({"label": f"{feature_label(name)} = {shown_value(name)}", "start": cum, "end": cum + v,
+                     "kind": "Raises" if v >= 0 else "Lowers", "text": step(v)})
         cum += v
     if len(s) > top:
         v = float(s.iloc[top:].sum())
-        rows.append({"label": f"{len(s) - top} other features", "start": cum, "end": cum + v,
+        rows.append({"label": f"{len(s) - top} other model features", "start": cum, "end": cum + v,
                      "kind": "Raises" if v >= 0 else "Lowers", "text": step(v)})
         cum += v
     rows.append({"label": "This purchase", "start": 0.0, "end": cum, "kind": "Total", "text": total(cum)})
@@ -326,7 +357,8 @@ def waterfall_chart(phi: pd.Series, x_row: pd.DataFrame, base: float, task: str,
     text = alt.Chart(df).mark_text(align="left", dx=5, fontWeight="bold", fontSize=12).encode(
         y=y, x="xmax:Q", text="text:N")
     return alt.layer(bars, text).properties(
-        title=alt.TitleParams(title, anchor="start", fontSize=15), height=38 * len(df) + 50)
+        title=alt.TitleParams(title, subtitle=f"Based on the {len(phi)} features this model uses", anchor="start",
+                              fontSize=15, subtitleColor=GREY), height=38 * len(df) + 50)
 
 
 # ----------------------------------------------------------------------------- input helpers
@@ -335,7 +367,7 @@ def find_col(df: pd.DataFrame, names: list):
 
 
 def customer_template(ctx: dict, customer_id) -> pd.DataFrame:
-    """The customer's latest purchase in the data: gives the history fields; the user edits the current purchase."""
+    """The customer's latest purchase in the data: it carries the history, loaded automatically."""
     cfg = ctx["config"]["data"]
     rows = ctx["all_raw"][ctx["all_raw"][cfg["customer_column"]] == customer_id]
     order = pd.to_datetime(rows[cfg["date_column"]], errors="coerce").sort_values()
@@ -369,6 +401,54 @@ def num_input(container, label: str, row: pd.DataFrame, names: list, key: str):
     if pd.isna(current) and value == 0.0:
         return                                          # a missing value stays missing unless the user types one
     row.at[idx, col] = value
+
+
+def natural_key(text: str) -> list:
+    """Sort by the numbers inside a name: 'Payment 2' comes before 'Payment 10'."""
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", text)]
+
+
+def short_labels(options: list, max_len: int = 18) -> dict:
+    """Shorter display names for long options that start the same way, so the part that differs is visible.
+    Only the label changes: the model still receives the full value."""
+    families = {}
+    for option in options:
+        families.setdefault(tuple(option.split()[:2]), []).append(option)
+    labels = {option: option for option in options}
+    for members in families.values():
+        if len(members) < 2:
+            continue
+        words = [m.split() for m in members]
+        shared = 0
+        while all(len(w) > shared + 1 for w in words) and len({w[shared] for w in words}) == 1:
+            shared += 1
+        skip = shared - 1                                 # keep the last shared word as context
+        if skip < 1:
+            continue
+        for member, w in zip(members, words):
+            if len(member) > max_len:
+                labels[member] = " ".join(w[skip:])
+    shown = list(labels.values())
+    return {o: (o if shown.count(label) > 1 else label) for o, label in labels.items()}
+
+
+def cat_input(container, label: str, row: pd.DataFrame, names: list, source: pd.DataFrame, key: str):
+    col = find_col(row, names)
+    if col is None:
+        return
+    idx = row.index[0]
+    options = sorted(source[col].dropna().astype(str).unique().tolist(), key=natural_key)
+    current = row.at[idx, col]
+    current = None if pd.isna(current) else str(current)
+    if current is not None and current not in options:
+        options = [current] + options
+    options = ["(missing)"] + options
+    labels = short_labels(options)
+    choice = container.selectbox(label, options, index=options.index(current) if current in options else 0, key=key,
+                                 format_func=labels.get)
+    if labels[choice] != choice:
+        container.caption(choice)                          # full name of the selected option
+    row.at[idx, col] = np.nan if choice == "(missing)" else choice
 
 
 def date_input(container, row: pd.DataFrame, date_col: str, key: str):
@@ -427,14 +507,20 @@ def manual_inputs(ctx: dict):
         r1[1].text_input("Customer", "New (first purchase)", disabled=True)
         row, prefix = new_customer_template(ctx), "new"
     date_input(r1[2], row, cfg["date_column"], f"{prefix}_date")
-    slots = [r1[3], r2[0], r2[1], r2[2], r2[3]]
-    for slot, (label, names) in zip(slots, CURRENT_FIELDS.items()):
+    main = list(MAIN_FIELDS.items())
+    for slot, (label, names) in zip([r1[3], r2[0], r2[1], r2[2], r2[3]], main):
         num_input(slot, label, row, names, f"{prefix}_{label}")
-    if mode == "Existing customer":
-        with st.expander("Customer history (optional, for what-if tests)"):
-            cols = st.columns(4)
-            for i, (label, names) in enumerate(HISTORY_FIELDS.items()):
-                num_input(cols[i % 4], label, row, names, f"{prefix}_h_{label}")
+    with st.expander("More purchase details (gross, net, tax, cost, invoices, payment, salesperson, transport...)"):
+        cols = st.columns(5)
+        for slot, (label, names) in zip(cols, EXTRA_NUMERIC.items()):
+            num_input(slot, label, row, names, f"{prefix}_{label}")
+        shown = [(label, names) for label, names in CATEGORICAL_FIELDS.items() if find_col(row, names)]
+        cols = st.columns(max(len(shown), 1))             # all the dropdowns on one line, no empty column
+        for slot, (label, names) in zip(cols, shown):
+            cat_input(slot, label, row, names, ctx["all_raw"], f"{prefix}_{label}")
+    st.caption("The history of an existing customer (previous purchases, spend windows, gaps) is loaded "
+               "automatically from their latest purchase in the data." if mode == "Existing customer" else
+               "A new customer has no history. The fields above start from a real first purchase: edit them.")
     return row
 
 
@@ -446,7 +532,8 @@ def json_inputs(ctx: dict):
     c2.download_button("Download example JSON", json.dumps(example, indent=2), "example_customer.json",
                        "application/json", width="stretch")
     if upload is None:
-        st.caption("Upload a JSON file with the purchase (same fields as test.csv). Fields left out use a first-purchase template.")
+        st.caption("Upload a JSON file with the new purchase (same fields as test.csv). Fields left out use a "
+                   "first-purchase template; for an existing customer id the history is loaded automatically.")
         return None
     try:
         payload = json.load(upload)
@@ -480,27 +567,28 @@ def render_client(ctx: dict):
     row = row.astype(object).infer_objects()
     X_row = build_features(ctx, row)
     res = predict_features(ctx, X_row).iloc[0]
-    scored = score_test()
-    cluster = assign_cluster([res.prob_return], [res.spend_if_returns], ctx["threshold"], scored["median"])[0]
+    segments = get_segments()
+    cluster = "run open_ended.py"
+    if segments and "df" in segments:
+        cluster = assign_cluster([res.prob_return], [res.spend_if_returns], ctx["threshold"], segments["median"])[0]
 
-    k = st.columns(4)
-    k[0].markdown(card("Return probability", f"{res.prob_return:.1%}", f"Threshold {ctx['threshold']:.2f}"),
+    k = st.columns(3)
+    k[0].markdown(card("Return probability", f"{res.prob_return:.1%}", f"Decision threshold {ctx['threshold']:.2f}"),
                   unsafe_allow_html=True)
     k[1].markdown(card("Decision", "Will return" if res.returns else "Will not return", f"Cluster: {cluster}"),
                   unsafe_allow_html=True)
-    k[2].markdown(card("Predicted spend", f"€{res.spend_if_returns:,.0f}" if res.returns else "—",
-                       "Next 90 days" if res.returns else f"If they returned: €{res.spend_if_returns:,.0f}"),
+    k[2].markdown(card("Predicted spend", f"€{res.spend_if_returns:,.0f}",
+                       "Next 90 days" if res.returns else "If they returned (not expected to)"),
                   unsafe_allow_html=True)
-    k[3].markdown(card("Expected spend", f"€{res.expected_spend:,.0f}", "Probability × spend"), unsafe_allow_html=True)
 
     with st.spinner("Explaining this prediction..."):
-        phi_c, base_c, _ = explain_cached("classification", X_row)
-        phi_r, base_r, _ = explain_cached("regression", X_row)
+        phi_c, z_c, base_c, _ = explain_cached("classification", X_row)
+        phi_r, z_r, base_r, _ = explain_cached("regression", X_row)
     w1, w2 = st.columns(2, gap="large")
-    w1.altair_chart(waterfall_chart(phi_c, X_row, base_c, "classification"), width="stretch")
-    w2.altair_chart(waterfall_chart(phi_r, X_row, base_r, "regression"), width="stretch")
-    st.caption("Orange raises the prediction, dark lowers it. Shapley values (the idea behind SHAP) against "
-               "100 reference purchases; the 6 biggest effects are shown.")
+    w1.altair_chart(waterfall_chart(phi_c, z_c, X_row, base_c, "classification"), width="stretch")
+    w2.altair_chart(waterfall_chart(phi_r, z_r, X_row, base_r, "regression"), width="stretch")
+    st.caption("Orange raises the prediction, dark lowers it. Shapley values (the idea behind SHAP) on the features "
+               "the saved models use, against 150 reference purchases from the training data.")
 
 
 # ----------------------------------------------------------------------------- page 2: Commercial Overview
@@ -531,9 +619,23 @@ def apply_filters(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
 
 
 def render_business(ctx: dict):
-    meta = score_test()
-    full, thr, median = meta["df"], ctx["threshold"], meta["median"]
-    df = apply_filters(full, meta)
+    cfg = ctx["config"]["data"]
+    segments = get_segments()
+    if segments is None:
+        st.info("No clusters yet. Run `python predict.py batch Project_data/test.csv results/submission.csv`, then "
+                "`python open_ended.py --run RUN_ID` (the id is the timestamp in `results/run_classification_<id>.txt`), "
+                "and reload this page.")
+        return
+    if "error" in segments:
+        st.error(segments["error"])
+        return
+    full, thr, median = segments["df"], ctx["threshold"], segments["median"]
+    if older_than(Path(SEGMENTS_CSV), ctx["models_dir"] / "classifier.joblib"):
+        st.warning(f"{SEGMENTS_CSV} is older than the saved models ({fmt_date(Path(SEGMENTS_CSV))}). Run "
+                   "`python predict.py batch ...` and `python open_ended.py ...` again.")
+    st.caption(f"Data: the {len(full):,} purchases of test.csv (the purchases to predict; train.csv rows were used to train "
+               "the models). Clusters from open_ended.py.")
+    df = apply_filters(full, segments)
     if df.empty:
         st.warning("No purchases match these filters.")
         return
@@ -543,7 +645,9 @@ def render_business(ctx: dict):
     k = st.columns(4)
     k[0].markdown(card("Predicted return rate", f"{df['returns'].mean():.0%}",
                        f"{int(df['returns'].sum()):,} of {len(df):,} purchases"), unsafe_allow_html=True)
-    k[1].markdown(card("Expected revenue", f"€{df['expected_spend'].sum():,.0f}", "Next 90 days"),
+    returning = df[df["returns"] == 1]
+    k[1].markdown(card("Expected revenue", f"€{returning['spend_if_returns'].sum():,.0f}",
+                       f"Predicted spend of the {len(returning):,} purchases predicted to return, next 90 days"),
                   unsafe_allow_html=True)
     k[2].markdown(card("Win-back potential", f"€{at_risk['spend_if_returns'].sum():,.0f}",
                        f"{len(at_risk):,} purchases predicted not to return"), unsafe_allow_html=True)
@@ -552,14 +656,14 @@ def render_business(ctx: dict):
 
     section("Customer clusters")
     left, right = st.columns([2, 1], gap="large")
+    cust = cfg["customer_column"] if cfg["customer_column"] in df.columns else cfg["id_column"]
     with left:
-        pts = alt.Chart(df[[ctx["config"]["data"]["customer_column"], "prob_return", "spend_if_returns", "cluster"]]).mark_circle(
-            size=45, opacity=0.65).encode(
+        pts = alt.Chart(df[[cust, "prob_return", "spend_if_returns", "cluster"]]).mark_circle(size=45, opacity=0.65).encode(
             x=alt.X("prob_return:Q", title="Probability of returning", scale=alt.Scale(domain=[0, 1]),
                     axis=alt.Axis(format="%")),
             y=alt.Y("spend_if_returns:Q", title="Predicted spend if they return (€)", scale=alt.Scale(type="sqrt")),
             color=alt.Color("cluster:N", scale=CLUSTER_SCALE, legend=alt.Legend(orient="bottom", title=None)),
-            tooltip=[alt.Tooltip(f"{ctx['config']['data']['customer_column']}:N", title="Customer"),
+            tooltip=[alt.Tooltip(f"{cust}:N", title="Customer"),
                      alt.Tooltip("prob_return:Q", title="Return probability", format=".0%"),
                      alt.Tooltip("spend_if_returns:Q", title="Spend if returns (€)", format=",.0f"),
                      alt.Tooltip("cluster:N", title="Cluster")])
@@ -662,15 +766,15 @@ def show_images(paths: list, ncols: int = 2):
 
 def render_explain(ctx: dict):
     section("Explainability")
-    st.caption("Which features matter most across all customers, and examples of single customers "
-               "(made by main.py / src.explanation).")
+    st.caption("Plots made by src.explanation (run by main.py or `python -m src.explanation`): which features matter "
+               "most across all customers, and examples of single customers.")
     shap_dir = Path((ctx["config"].get("explain") or {}).get("output_dir", "results/shap"))
     if not shap_dir.exists():
-        st.info(f"No plots in {shap_dir}/ yet. Run `python main.py` with explain.enabled: true, "
-                f"or `python -m src.explanation`.")
+        st.info(f"No plots in {shap_dir}/ yet. Run `python -m src.explanation`.")
         return
-    tasks = [("Classification: will they return?", "classification"), ("Regression: how much will they spend?", "regression")]
-    for tab, (_, folder) in zip(st.tabs([t[0] for t in tasks]), tasks):
+    tasks = [("Classification: will they return?", "classification", "classifier.joblib"),
+             ("Regression: how much will they spend?", "regression", "regressor.joblib")]
+    for tab, (_, folder, model_file) in zip(st.tabs([t[0] for t in tasks]), tasks):
         with tab:
             task_dir = shap_dir / folder
             global_imgs = sorted((p for p in task_dir.glob("*") if p.suffix.lower() in IMAGE_EXTENSIONS),
@@ -680,6 +784,11 @@ def render_explain(ctx: dict):
             if not global_imgs and not local_imgs:
                 st.info(f"No plots in {task_dir}/ yet.")
                 continue
+            newest = max(global_imgs + local_imgs, key=lambda p: p.stat().st_mtime)
+            st.caption(f"Latest plot made on {fmt_date(newest)}.")
+            if older_than(newest, ctx["models_dir"] / model_file):
+                st.warning("These plots are older than the saved model, so they may describe an earlier model. "
+                           "Run `python -m src.explanation` to refresh them.")
             show_images(global_imgs)
             if local_imgs:
                 with st.expander(f"Individual customers ({len(local_imgs)} plots)"):
