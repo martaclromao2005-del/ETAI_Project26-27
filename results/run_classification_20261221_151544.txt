@@ -1,0 +1,228 @@
+Run: classification_20261221_151544  (task: classification)
+Model: catboost  params={'iterations': 1131, 'learning_rate': 0.006494, 'depth': 4, 'l2_leaf_reg': 8.434, 'random_strength': 12.16, 'random_seed': 42}
+Preprocessing: encoder=target  scaler=robust  outliers=winsorize  imputation=median
+CV: 5 time_series folds  gap_days=90  training window: all years
+Metrics: ['roc_auc', 'average_precision', 'f1', 'accuracy']  selection metric: roc_auc
+Feature selection: off
+Recency weights: off
+Tuning: Optuna, 100 trials x 3 inner folds, nested CV  random_state=42
+Locked test set: latest 15% of the rows, buffer=90 days (assessed once at the end; never used to fit, tune or choose)
+============================================================
+
+Hyperparameters from config.yaml: {'iterations': 1131, 'learning_rate': 0.006494, 'depth': 4, 'l2_leaf_reg': 8.434, 'random_strength': 12.16, 'random_seed': 42}
+
+Cross-validation (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy
+    1  0.825       0.794  0.031    0.794              0.867 0.783     0.733
+    2  0.820       0.805  0.015    0.805              0.845 0.751     0.719
+    3  0.814       0.746  0.069    0.746              0.825 0.725     0.683
+    4  0.807       0.818 -0.011    0.818              0.848 0.752     0.736
+    5  0.809       0.791  0.018    0.791              0.811 0.737     0.724
+
+                   mean   std
+roc_auc           0.791 0.027
+average_precision 0.839 0.022
+f1                0.749 0.022
+accuracy          0.719 0.021
+
+roc_auc: train-validation gap mean = +0.024
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 purged time-series folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  roc_auc  average_precision    f1  accuracy  inner_best  model__iterations  model__learning_rate  model__depth  model__l2_leaf_reg  model__random_strength
+    1  0.753       0.799 -0.045    0.799              0.871 0.786     0.733       0.685                224                 0.017             2              41.142                  19.779
+    2  0.769       0.790 -0.020    0.790              0.838 0.749     0.705       0.767                340                 0.011             2              20.500                  16.081
+    3  0.787       0.748  0.039    0.748              0.826 0.724     0.681       0.784                266                 0.016             3              32.390                  13.568
+    4  0.810       0.817 -0.007    0.817              0.847 0.752     0.739       0.789                919                 0.011             3              27.707                   5.363
+    5  0.803       0.792  0.010    0.792              0.813 0.728     0.720       0.794                891                 0.009             3              26.041                   6.838
+
+                   mean   std
+roc_auc           0.789 0.025
+average_precision 0.839 0.022
+f1                0.748 0.024
+accuracy          0.715 0.023
+
+roc_auc: train-validation gap mean = -0.005
+
+Tuning on the whole development set (100 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__iterations': 1131, 'model__learning_rate': 0.006493524141923258, 'model__depth': 4, 'model__l2_leaf_reg': 8.433827980169308, 'model__random_strength': 12.160579181295633}
+Best mean CV score:   0.791  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__depth  model__iterations  model__l2_leaf_reg  model__learning_rate  model__random_strength   std
+    86         0.791             4               1131               8.434                 0.006                  12.161 0.020
+    81         0.791             4                983              10.438                 0.009                  10.592 0.022
+    74         0.791             4               1348               9.495                 0.004                   8.153 0.020
+    48         0.791             5                516               4.941                 0.005                   7.674 0.019
+    75         0.791             4                838               7.556                 0.006                   8.346 0.019
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.764
+  honest score on the outer folds (validation)     mean = 0.789
+  optimism = -0.025   -> report the honest one
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.711   positive rate = 55.2%
+  threshold 0.50:  F1 = 0.749   predicted positive = 58.1%
+  threshold 0.49:  F1 = 0.753   predicted positive = 59.6%   <- used
+  best threshold per fold: 0.49, 0.51, 0.38, 0.53, 0.48   (median 0.49, pooled 0.49)
+  honest F1 (each fold's threshold chosen on the other folds): 0.749
+
+Out-of-fold predictions, development set (threshold 0.49):
+
+        predicted 0  predicted 1
+true 0         1258          726
+true 1          532         1913
+
+              precision    recall  f1-score   support
+
+           0       0.70      0.63      0.67      1984
+           1       0.72      0.78      0.75      2445
+
+    accuracy                           0.72      4429
+   macro avg       0.71      0.71      0.71      4429
+weighted avg       0.71      0.72      0.71      4429
+
+Performance by is_first_purchase (development set, out-of-fold)
+
+  0          n=4097   base rate=0.58  AUC=0.786  recall=0.81  FPR=0.41
+  1          n=332    base rate=0.27  AUC=0.597  recall=0.06  FPR=0.04
+
+Final model: catboost refit on 5312 development rows (all years).
+
+Locked test set (988 rows, threshold 0.49): ROC AUC = 0.815  average precision = 0.870  F1 = 0.773  accuracy = 0.735
+
+Decision threshold (F1 is the Kaggle metric)
+  all-ones floor (everyone predicted to return): F1 = 0.746   positive rate = 59.5%
+  threshold 0.50:  F1 = 0.771   predicted positive = 55.2%
+  threshold 0.49:  F1 = 0.773   predicted positive = 57.3%   <- used
+
+Confusion matrix and report (threshold 0.49):
+
+        predicted 0  predicted 1
+true 0          280          120
+true 1          142          446
+
+              precision    recall  f1-score   support
+
+           0       0.66      0.70      0.68       400
+           1       0.79      0.76      0.77       588
+
+    accuracy                           0.73       988
+   macro avg       0.73      0.73      0.73       988
+weighted avg       0.74      0.73      0.74       988
+
+
+Scoreboard:
+            run                  model  tuned features            feature_selection encoder   scaler       imputer  outliers recency_weights train_window  roc_auc   std  config_params  floor    f1  f1_floor  threshold
+20261221_151544               catboost   True       50                          off  target   robust        median winsorize             off          all    0.789 0.025          0.791  0.500 0.753     0.711      0.490
+20261220_032550  oblique_random_forest   True   50->36                kbest_f, k 36  target   robust        median winsorize             off          all    0.789 0.025          0.779  0.500 0.753     0.711      0.480
+20261220_031647  oblique_random_forest   True       50                          off  target   robust        median winsorize             off          all    0.788 0.026          0.788  0.500 0.751     0.711      0.480
+20261220_113433  oblique_random_forest   True       50                          off  target   robust        median winsorize             off          all    0.788 0.026          0.789  0.500 0.751     0.711      0.480
+20261220_115550  oblique_random_forest   True       50                          off  target   robust        median winsorize             off          all    0.788 0.026          0.789  0.500 0.751     0.711      0.480
+20261220_040346          random_forest   True       36                          off  target   robust           knn winsorize             off          all    0.787 0.026          0.786  0.500 0.753     0.711      0.420
+20261215_115334               catboost  False        ?                          off  target   robust             ?         ?             off          all    0.787 0.029          0.787  0.500 0.752     0.711      0.460
+20261220_030815  oblique_random_forest   True       36                          off  target   robust        median winsorize             off           4y    0.787 0.028          0.785  0.500 0.750     0.711      0.470
+20261220_040700          random_forest   True       36                          off  target   robust random_forest winsorize             off          all    0.787 0.026          0.785  0.500 0.752     0.711      0.420
+20261220_022854  oblique_random_forest   True       36                          off  onehot   robust        median winsorize             off          all    0.787 0.023          0.787  0.500 0.752     0.711      0.480
+20261220_013743               catboost   True       36                          off  target   robust           knn winsorize             off          all    0.787 0.029          0.787  0.500 0.757     0.711      0.450
+20261220_014335               catboost   True       36                          off  target   robust random_forest winsorize             off          all    0.787 0.028          0.785  0.500 0.754     0.711      0.440
+20261220_040526          random_forest   True       36                          off  target   robust     iterative winsorize             off          all    0.786 0.027          0.785  0.500 0.752     0.711      0.390
+20261220_013703               catboost   True       36                          off  target   robust          mean winsorize             off          all    0.786 0.030          0.786  0.500 0.753     0.711      0.430
+20261220_033548  oblique_random_forest   True   50->25 from_model, threshold median  target   robust        median winsorize             off          all    0.786 0.025          0.783  0.500 0.750     0.711      0.470
+20261220_023541  oblique_random_forest   True       36                          off ordinal   robust        median winsorize             off          all    0.786 0.021          0.784  0.500 0.748     0.711      0.480
+20261220_013752               catboost   True       36                          off  target   robust     iterative winsorize             off          all    0.786 0.029          0.786  0.500 0.752     0.711      0.440
+20261220_031632  oblique_random_forest   True       36                          off  target   robust        median winsorize             off           6y    0.786 0.027          0.785  0.500 0.753     0.711      0.480
+20261220_015941               catboost   True       50                          off  target   robust        median winsorize             off          all    0.786 0.028          0.787  0.500 0.749     0.711      0.450
+20261211_161334          random_forest   True        ?                          off  target   robust             ?         ?             off          all    0.786 0.026          0.765  0.500 0.752     0.711      0.420
+20261220_001332  oblique_random_forest   True       36                          off  target   robust        median winsorize             off          all    0.786 0.027          0.785  0.500 0.753     0.711      0.490
+20261220_020938               catboost   True   50->32                kbest_f, k 32  target   robust        median winsorize             off          all    0.786 0.024          0.774  0.500 0.752     0.711      0.430
+20261220_100007               catboost   True   50->32                kbest_f, k 32  target   robust        median winsorize             off          all    0.786 0.024          0.774  0.500 0.752     0.711      0.430
+20261220_012504               catboost   True       36                          off  target     none        median winsorize             off          all    0.786 0.029          0.787  0.500 0.751     0.711      0.450
+20261215_120237               catboost   True        ?                          off  target   robust             ?         ?             off          all    0.786 0.029          0.787  0.500 0.753     0.711      0.420
+20261211_123243               catboost   True        ?                          off  target   robust             ?         ?             off          all    0.786 0.029          0.765  0.500 0.753     0.711      0.420
+20261212_104914               catboost   True        ?                          off  target   robust             ?         ?             off          all    0.786 0.029          0.765  0.500 0.753     0.711      0.420
+20261216_142818               catboost   True        ?                          off  target   robust             ?         ?             off          all    0.786 0.029          0.787  0.500 0.753     0.711      0.420
+20261220_003419               catboost   True       36                          off  target   robust        median winsorize             off          all    0.786 0.029          0.787  0.500 0.753     0.711      0.420
+20261220_012558               catboost   True       36                          off  target standard        median winsorize             off          all    0.786 0.028          0.786  0.500 0.753     0.711      0.420
+20261220_035521          random_forest   True       36                          off  target standard        median winsorize             off          all    0.786 0.027          0.785  0.500 0.750     0.711      0.360
+20261220_035833          random_forest   True       36                          off  target   robust          mean winsorize             off          all    0.786 0.027          0.784  0.500 0.754     0.711      0.430
+20261220_041740          random_forest   True       50                          off  target   robust        median winsorize             off          all    0.786 0.027          0.785  0.500 0.751     0.711      0.380
+20261220_042524          random_forest   True   50->32                kbest_f, k 32  target   robust        median winsorize             off          all    0.786 0.027          0.774  0.500 0.755     0.711      0.400
+20261220_035013          random_forest   True       36                          off  target     none        median winsorize             off          all    0.785 0.027          0.785  0.500 0.750     0.711      0.420
+20261220_014928               catboost   True       36                          off  target   robust        median winsorize             off           4y    0.785 0.031          0.787  0.500 0.748     0.711      0.430
+20261215_133206               catboost   True        ?                          off  target   robust             ?         ?             off           4y    0.785 0.031          0.787  0.500 0.748     0.711      0.430
+20261220_021425               catboost   True   50->38      kbest_mutual_info, k 38  target   robust        median winsorize             off          all    0.785 0.031          0.772  0.500 0.752     0.711      0.420
+20261220_012720               catboost   True       36                          off  target   minmax        median winsorize             off          all    0.785 0.028          0.786  0.500 0.754     0.711      0.450
+20261220_035700          random_forest   True       36                          off  target   minmax        median winsorize             off          all    0.785 0.027          0.785  0.500 0.750     0.711      0.400
+20261211_162925  oblique_random_forest   True        ?                          off  target   robust             ?         ?             off          all    0.785 0.027          0.775  0.500 0.753     0.711      0.490
+20261221_004003    logistic_regression   True   50->32                kbest_f, k 32  target   robust        median winsorize             off          all    0.785 0.027          0.773  0.500 0.747     0.711      0.420
+20261215_153002          random_forest   True        ?                          off  target   robust             ?         ?             off           4y    0.785 0.027          0.784  0.500 0.744     0.711      0.420
+20261220_041233          random_forest   True       36                          off  target   robust        median winsorize             off           4y    0.785 0.027          0.784  0.500 0.753     0.711      0.360
+20261221_004000    logistic_regression   True       50                          off  target   robust        median winsorize             off          all    0.785 0.030          0.786  0.500 0.749     0.711      0.430
+20261221_010140                xgboost   True       50                          off  target   robust        median winsorize             off          all    0.785 0.028          0.787  0.500 0.749     0.711      0.410
+20261220_022310               catboost   True   50->14   from_model, threshold mean  target   robust        median winsorize             off          all    0.785 0.025          0.784  0.500 0.749     0.711      0.410
+20261220_024618  oblique_random_forest   True       36                          off  target standard        median winsorize             off          all    0.785 0.030          0.785  0.500 0.754     0.711      0.500
+20261220_030320  oblique_random_forest   True       36                          off  target   robust     iterative winsorize             off          all    0.785 0.026          0.785  0.500 0.751     0.711      0.490
+20261220_040918          random_forest   True       36                          off  target   robust        median      none             off          all    0.785 0.027          0.784  0.500 0.751     0.711      0.390
+20261220_025722  oblique_random_forest   True       36                          off  target   robust           knn winsorize             off          all    0.785 0.026          0.785  0.500 0.752     0.711      0.490
+20261220_042636          random_forest   True   50->39      kbest_mutual_info, k 39  target   robust        median winsorize             off          all    0.785 0.028          0.765  0.500 0.752     0.711      0.390
+20261220_001321          random_forest   True       36                          off  target   robust        median winsorize             off          all    0.785 0.027          0.784  0.500 0.749     0.711      0.440
+20261220_042040          random_forest   True   50->11            vote, min_votes 2  target   robust        median winsorize             off          all    0.785 0.028          0.780  0.500 0.749     0.711      0.360
+20261220_041635          random_forest   True       36                          off  target   robust        median winsorize             off           6y    0.785 0.027          0.785  0.500 0.756     0.711      0.370
+20261220_024108  oblique_random_forest   True       36                          off   count   robust        median winsorize             off          all    0.785 0.021          0.785  0.500 0.750     0.711      0.460
+20261220_015818               catboost   True       36                          off  target   robust        median winsorize             off           6y    0.785 0.028          0.788  0.500 0.753     0.711      0.420
+20261215_131248               catboost   True        ?                          off  target   robust             ?         ?             off           6y    0.785 0.028          0.788  0.500 0.753     0.711      0.420
+20261220_025216  oblique_random_forest   True       36                          off  target   minmax        median winsorize             off          all    0.785 0.028          0.785  0.500 0.755     0.711      0.490
+20261220_014824               catboost   True       36                          off  target   robust        median      none             off          all    0.785 0.030          0.786  0.500 0.752     0.711      0.440
+20261220_032302  oblique_random_forest   True   50->11            vote, min_votes 2  target   robust        median winsorize             off          all    0.785 0.028          0.781  0.500 0.747     0.711      0.410
+20261220_043422          random_forest   True   50->25 from_model, threshold median  target   robust        median winsorize             off          all    0.785 0.026          0.783  0.500 0.747     0.711      0.350
+20261220_030759  oblique_random_forest   True       36                          off  target   robust        median      none             off          all    0.785 0.026          0.785  0.500 0.751     0.711      0.490
+20261215_152826          random_forest  False        ?                          off  target   robust             ?         ?             off           4y    0.784 0.030          0.784  0.500 0.746     0.711      0.420
+20261220_011433               catboost   True       36                          off  onehot   robust        median winsorize             off          all    0.784 0.030          0.784  0.500 0.753     0.711      0.440
+20261220_030324  oblique_random_forest   True       36                          off  target   robust random_forest winsorize             off          all    0.784 0.026          0.784  0.500 0.751     0.711      0.480
+20261220_034638          random_forest   True       36                          off ordinal   robust        median winsorize             off          all    0.784 0.027          0.784  0.500 0.749     0.711      0.400
+20261220_033533  oblique_random_forest   True   50->40                    rfe, k 40  target   robust        median winsorize             off          all    0.784 0.028          0.779  0.500 0.749     0.711      0.490
+20261212_102254                xgboost   True        ?                          off  target   robust             ?         ?             off          all    0.784 0.030          0.763  0.500 0.750     0.711      0.410
+20261220_002800                xgboost   True       36                          off  target   robust        median winsorize             off          all    0.784 0.030          0.786  0.500 0.750     0.711      0.410
+20261220_025222  oblique_random_forest   True       36                          off  target   robust          mean winsorize             off          all    0.784 0.026          0.785  0.500 0.749     0.711      0.500
+20261220_011440               catboost   True       36                          off   count   robust        median winsorize             off          all    0.783 0.032          0.783  0.500 0.751     0.711      0.450
+20261221_010759               lightgbm   True       50                          off  target   robust        median winsorize             off          all    0.783 0.026          0.782  0.500 0.749     0.711      0.450
+20261220_032657  oblique_random_forest   True   50->33      kbest_mutual_info, k 33  target   robust        median winsorize             off          all    0.783 0.028          0.776  0.500 0.749     0.711      0.490
+20261220_034838          random_forest   True       36                          off   count   robust        median winsorize             off          all    0.783 0.027          0.783  0.500 0.752     0.711      0.380
+20261220_033850          random_forest   True       36                          off  onehot   robust        median winsorize             off          all    0.783 0.029          0.784  0.500 0.749     0.711      0.420
+20261221_004231      gradient_boosting   True       50                          off  target   robust        median winsorize             off          all    0.782 0.028          0.781  0.500 0.742     0.711      0.420
+20261220_011436               catboost   True       36                          off ordinal   robust        median winsorize             off          all    0.782 0.029          0.784  0.500 0.751     0.711      0.460
+20261220_024132  oblique_random_forest   True       36                          off  target     none        median winsorize             off          all    0.781 0.028          0.785  0.500 0.751     0.711      0.490
+20261220_021621               catboost   True   50->40                    rfe, k 40  target   robust        median winsorize             off          all    0.781 0.028          0.779  0.500 0.745     0.711      0.440
+20261211_121441 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all    0.781 0.031          0.786  0.500 0.747     0.711      0.430
+20261212_100318 hist_gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all    0.781 0.031          0.786  0.500 0.747     0.711      0.430
+20261220_002443 hist_gradient_boosting   True       36                          off  target   robust        median winsorize             off          all    0.781 0.031          0.787  0.500 0.747     0.711      0.430
+20261211_154911    logistic_regression   True        ?                          off  target   robust             ?         ?             off          all    0.781 0.032          0.777  0.500 0.745     0.711      0.410
+20261220_001217    logistic_regression   True       36                          off  target   robust        median winsorize             off          all    0.781 0.032          0.780  0.500 0.745     0.711      0.410
+20261211_170930      gradient_boosting   True        ?                          off  target   robust             ?         ?             off          all    0.781 0.031          0.754  0.500 0.749     0.711      0.410
+20261221_004207               adaboost   True       50                          off  target   robust        median winsorize             off          all    0.780 0.029          0.782  0.500 0.739     0.711      0.440
+20261220_020031               catboost   True   50->11            vote, min_votes 2  target   robust        median winsorize             off          all    0.780 0.034          0.780  0.500 0.748     0.711      0.440
+20261212_103722               lightgbm   True        ?                          off  target   robust             ?         ?             off          all    0.780 0.033          0.748  0.500 0.747     0.711      0.450
+20261220_003037               lightgbm   True       36                          off  target   robust        median winsorize             off          all    0.780 0.033          0.785  0.500 0.747     0.711      0.450
+20261221_005524 hist_gradient_boosting   True       50                          off  target   robust        median winsorize             off          all    0.780 0.030          0.785  0.500 0.743     0.711      0.400
+20261220_001344               adaboost   True       36                          off  target   robust        median winsorize             off          all    0.779 0.029          0.783  0.500 0.746     0.711      0.450
+20261211_164449               adaboost   True        ?                          off  target   robust             ?         ?             off          all    0.779 0.029          0.777  0.500 0.746     0.711      0.450
+20261221_004007            naive_bayes   True       50                          off  target   robust        median winsorize             off          all    0.779 0.026          0.780  0.500 0.741     0.711      0.050
+20261220_043134          random_forest   True   50->40                    rfe, k 40  target   robust        median winsorize             off          all    0.778 0.028          0.776  0.500 0.749     0.711      0.390
+20261221_010643                xgboost   True   50->32                kbest_f, k 32  target   robust        median winsorize             off          all    0.777 0.023          0.775  0.500 0.745     0.711      0.430
+20261221_005439      gradient_boosting   True   50->32                kbest_f, k 32  target   robust        median winsorize             off          all    0.776 0.021          0.772  0.500 0.742     0.711      0.440
+20261221_004102            naive_bayes   True   50->36                kbest_f, k 36  target   robust        median winsorize             off          all    0.776 0.026          0.774  0.500 0.738     0.711      0.050
+20261221_004217               adaboost   True   50->30                kbest_f, k 30  target   robust        median winsorize             off          all    0.776 0.029          0.775  0.500 0.742     0.711      0.440
+20261211_155949            naive_bayes   True        ?                          off  target   robust             ?         ?             off          all    0.776 0.023          0.770  0.500 0.739     0.711      0.070
+20261220_001220            naive_bayes   True       36                          off  target   robust        median winsorize             off          all    0.776 0.023          0.776  0.500 0.739     0.711      0.070
+20261221_005835 hist_gradient_boosting   True   50->31                kbest_f, k 31  target   robust        median winsorize             off          all    0.776 0.023          0.775  0.500 0.743     0.711      0.380
+20261221_010820               lightgbm   True   50->13                kbest_f, k 13  target   robust        median winsorize             off          all    0.775 0.024          0.772  0.500 0.742     0.711      0.400
+20261220_002045      gradient_boosting   True       36                          off  target   robust        median winsorize             off          all    0.772 0.040          0.781  0.500 0.744     0.711      0.410
+20261221_004121          decision_tree   True   50->10                kbest_f, k 10  target   robust        median winsorize             off          all    0.753 0.033          0.748  0.500 0.731     0.711      0.350
+20261211_160401          decision_tree   True        ?                          off  target   robust             ?         ?             off          all    0.748 0.040          0.591  0.500 0.734     0.711      0.310
+20261220_001223          decision_tree   True       36                          off  target   robust        median winsorize             off          all    0.748 0.040          0.749  0.500 0.734     0.711      0.310
+20261221_004112          decision_tree   True       50                          off  target   robust        median winsorize             off          all    0.742 0.031          0.751  0.500 0.725     0.711      0.240

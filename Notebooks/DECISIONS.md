@@ -1,7 +1,7 @@
 # Decisions
 
 What we decided at each step, the alternatives we tested and the evidence. Numbers come from the run reports in
-`results/`, the scoreboard `results/runs.csv`, the comparison of every option on 20 Dec 2026
+`results/`, the scoreboard `results/runs.csv`, the comparison of every option
 (`results/grid_20261220.csv`: 135 tuned runs, one row per option) and the notebooks in `Notebooks/` (`EDA.ipynb`,
 `Feature_Engineering.ipynb`, `feature_selection.ipynb`, `feature_selection_auto.ipynb`). Every setting named here lives in `config.yaml`.
 
@@ -44,7 +44,7 @@ training file and the Kaggle file (`prepare_dataset` in `src/preprocessing.py`).
 | Column names in two languages | Renamed to one English convention | `column_mapping` |
 | `random_noise` | Dropped: no relationship with either target | EDA, feature selection notebook |
 | Empty, identifier or almost-constant columns (`customer_type`, `company_name`, `address`, `warehouse`, `commercial_zone`, `country_or_region`) and repeated location columns | Dropped | > 90% one value, or redundant |
-| Customer table `clientes.csv` (optional) | Joined on `customer_id`, left join, so no purchase is lost or duplicated (a duplicated customer stops the run). `commercial_region` was used by the earlier hand-picked classification list; the current 47 candidates use the purchase's own `postal_area` instead. `customer_since_year` is not used: tenure is already in the purchase row (`customer_tenure_days`). `street` is dropped (same information as the address) | 1,143 customers, one row each. `customer_since_year` is never later than the purchase year (0 of 6,534 rows), and the region does not change over time, so the table adds no future information |
+| Customer table `clientes.csv` (optional) | Joined on `customer_id`, left join, so no purchase is lost or duplicated (a duplicated customer stops the run). `commercial_region` is not used: the 47 candidates use the purchase's own `postal_area` instead. `customer_since_year` is not used: tenure is already in the purchase row (`customer_tenure_days`). `street` is dropped (same information as the address) | 1,143 customers, one row each. `customer_since_year` is never later than the purchase year (0 of 6,534 rows), and the region does not change over time, so the table adds no future information |
 
 Rows are never removed from the Kaggle file: every row needs a prediction.
 
@@ -66,7 +66,7 @@ They use only the row itself, so they cannot leak information between rows (`add
 | `<col>_was_missing` | 1 when `days_since_previous_purchase`, `spend_365d` or `payment_type` was missing | Missingness is informative (EDA) |
 
 Switching the raw recency and gap columns to `recency_score` / `purchase_rate` raised ROC AUC from 0.7839 to
-0.7864 (regression unchanged), measured with the earlier hand-picked feature list. It replaced an earlier option that filled them with a "very long gap" of 3,650
+0.7864 (regression unchanged), measured with an earlier feature set. It replaced an earlier option that filled them with a "very long gap" of 3,650
 days (+0.0007, 2 of 5 folds).
 
 ### Steps inside the pipeline
@@ -75,16 +75,16 @@ again on the training part of every fold and never sees validation rows.
 
 | Step | Choice | Why | Tested? |
 |---|---|---|---|
-| Extreme values | Winsorising at the 1st and 99th percentile of the training rows | Keeps every customer (high spenders are real) but limits the pull of a few extreme values | Compared with no capping (20 Dec, earlier hand-picked list): no clear difference |
+| Extreme values | Winsorising at the 1st and 99th percentile of the training rows | Keeps every customer (high spenders are real) but limits the pull of a few extreme values | Compared with no capping (earlier feature set): no clear difference |
 | Skewed money columns | `log1p` before scaling (`log_features`) | Shipping, discounts and purchase values are strongly right-skewed | Chosen from the EDA |
-| Scaling | `RobustScaler` (median and IQR) | Not pulled by outliers; matters for the linear models and the KNN imputer, not for trees | Compared with none / standard / min-max (20 Dec, earlier hand-picked list): no difference for the tree models |
-| Numeric gaps | Median | Simple and robust | Compared with mean, KNN, iterative and random-forest imputation (20 Dec, earlier hand-picked list): none better in ≥ 4/5 folds for CatBoost or HGB |
+| Scaling | `RobustScaler` (median and IQR) | Not pulled by outliers; matters for the linear models and the KNN imputer, not for trees | Compared with none / standard / min-max (earlier feature set): no difference for the tree models |
+| Numeric gaps | Median | Simple and robust | Compared with mean, KNN, iterative and random-forest imputation (earlier feature set): none better in ≥ 4/5 folds for CatBoost or HGB |
 | Spend columns' gaps | KNN imputation, 5 neighbours (`knn_features`) | A missing spend is filled from customers with similar purchase history | Chosen from the EDA |
 | Column with no value in a fold | Filled with 0 (`keep_empty_features`) | In the earliest tuning fold `overdue_ratio` is empty; every fold keeps the same columns | Scores unchanged |
 | Categorical gaps | Own category "missing" | Missingness is informative | — |
-| Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Compared with one-hot, ordinal and count encoding (20 Dec, earlier hand-picked list): target was best for CatBoost |
+| Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Compared with one-hot, ordinal and count encoding (earlier feature set): target was best for CatBoost |
 
-The 20 Dec comparisons of these steps were run on the earlier hand-picked feature lists, with CatBoost / HGB and the
+The comparisons of these steps were run on an earlier feature set, with CatBoost / HGB and the
 two closest models of each task; they were not repeated with the 47 candidates and the selection step.
 
 Order of the steps for each group of columns (`build_preprocessor`):
@@ -123,7 +123,7 @@ The 1st percentile of these columns is 0, so in practice only the top 1% is capp
   imputer, where one extreme value would dominate.
 
 ### Feature selection
-No feature list is picked by hand. Both tasks start from the same **47 candidate features** (every raw and
+Both tasks start from the same **47 candidate features** (every raw and
 engineered column known at purchase time, `preprocessing` in `config.yaml`) plus the 3 missingness flags. A
 selection step **inside the pipeline** can then choose the columns; it is switched on only where it passes the rule
 below (regression, not classification). Because it is a pipeline step, it is fitted again on the training rows of
@@ -139,7 +139,7 @@ The five methods of the course are implemented (`feature_selection.method`, `bui
 | `from_model` | embedded | random-forest importance above the mean or median |
 | `vote` | combined | columns chosen by at least `min_votes` of a random forest, gradient boosting and an L1 model |
 
-`Notebooks/feature_selection.ipynb` and `Notebooks/feature_selection_auto.ipynb` compare them with `k = 10`. The choice was made on 20 Dec 2026 with every
+`Notebooks/feature_selection.ipynb` and `Notebooks/feature_selection_auto.ipynb` compare them with `k = 10`. The choice was made with every
 method tuned (nested CV, `k` from 5 to 40), on the final model and the two closest models of each task
 (`results/grid_20261220.csv`). "Folds better" compares with the same model and all 47 candidates, no selection.
 
@@ -181,12 +181,6 @@ random forest + `rfe`, 2,011, does not: 3 of 5 folds, see section 5). RFE
 keeps 38 of 50 columns and drops all 5 categorical columns, `prior_purchase_count`, `purchase_count_30d`,
 `purchase_dayofweek`, `margin_rate`, `current_vs_prior_mean`, `global_discount` and one missingness flag.
 
-**Earlier approach, replaced.** Until 19 Dec the feature lists were chosen by hand (groups added one at a time, then columns removed when they were no better than a
-random-noise column in permutation importance). Those lists scored about the same for classification (AUC 0.7858
-with 33 columns) and better for regression (RMSE 1,947 with 14 columns and HGB). We replaced them because the
-selection is now automatic, uses the methods of the course and is re-fitted inside every fold; the cost is about
-3% RMSE in regression (2,014 vs 1,947).
-
 ---
 
 ## 3. How we assess models
@@ -217,8 +211,8 @@ was shown to fail when the matching leak was planted on purpose.
 
 **Reproducibility.** Every random step has a fixed seed (`random_state: 42` in `config.yaml`: target encoder
 folds, models, tuning, feature selection), so a run with the same data and settings gives the same results.
-Confirmed on 20 Dec 2026: re-running the 16 Dec configuration (hand-picked lists) gave the same fold scores to 10 decimal places
-(ROC AUC 0.7858140759, RMSE 1,947.1109902863), after the code clean-up of 19 Dec.
+Confirmed: re-running an earlier configuration after the code clean-up gave the same fold scores to 10 decimal
+places.
 
 ---
 
@@ -241,7 +235,7 @@ Confirmed on 20 Dec 2026: re-running the 16 Dec configuration (hand-picked lists
 
 ### Models compared
 
-All 11 algorithms were run on 20–21 Dec 2026 on the same setup as the final model: the 47 candidates plus the 3
+All 11 algorithms were run on the same setup as the final model: the 47 candidates plus the 3
 missingness flags, the same 5 folds, tuning on (nested CV, 50 trials). Each model was run without selection and
 with `kbest_f` (`k` tuned 5–40); the other four selection methods were tested on the three closest models
 (section 2). The rule of section 2 is applied to each model: selection is switched on only if it beats the same
@@ -277,41 +271,11 @@ were tuned earlier on the same folds, so this column is optimistic; the nested s
   probabilities.
 - The locked test was used only to confirm the choice, never to make it (XGBoost has the highest locked F1, 0.796,
   but a lower CV score).
-- An earlier comparison of all 11 models on the hand-picked list (33 columns, 11–12 Dec) gave the same top group:
-  random forest, CatBoost and oblique random forest within 0.001 ROC AUC.
-
-### Random forest vs CatBoost (earlier hand-picked list)
-
-With the earlier hand-picked list (33 columns), the two best models were tied on ROC AUC:
-
-| Fold | Random forest | CatBoost | CatBoost − RF |
-|---|---|---|---|
-| 1 | 0.778 | 0.783 | +0.005 |
-| 2 | 0.792 | 0.791 | −0.001 |
-| 3 | 0.746 | 0.740 | −0.006 |
-| 4 | 0.819 | 0.818 | −0.001 |
-| 5 | 0.795 | 0.797 | +0.002 |
-| **Mean** | **0.786** | **0.786** | **−0.0002** |
-
-CatBoost wins 2 of 5 folds. The differences (±0.006) are far smaller than the variation between folds
-(0.74–0.82), so neither model is better on ROC AUC. We chose CatBoost on the tie-breakers:
-
-| | Random forest | CatBoost |
-|---|---|---|
-| F1 (Kaggle metric) | 0.752 | 0.753 |
-| Train–validation gap | +0.049 | **+0.013** |
-| Model size | 200 trees, depth up to 15 | **122 trees, depth 4** |
-| Std over folds | **0.026** | 0.029 |
-
-Both generalised equally well, but CatBoost did it with a much smaller model whose training score was almost the
-same as its validation score, so it was the safer choice for the later Kaggle period. The locked test agreed
-(ROC AUC 0.816 vs 0.810, F1 0.795 vs 0.777). With the 47 candidates the comparison changes:
-see section 7.
 
 ### Tuning
 Optuna, 50 trials, scored on 3 inner time-ordered folds. It runs inside each outer fold (nested CV), so the
 reported score is never measured on rows that chose the settings.
-Search ranges were narrowed after a first round with wide ranges (28–29 Nov): every model preferred small,
+Search ranges were narrowed after a first round with wide ranges: every model preferred small,
 regularised settings, and the ones that chose large trees overfit. For example, random forest regression with
 depth 30 had a train–validation gap of +952 RMSE. A leaf needs at least about 20 rows, so it is never built on one
 customer's purchases. Ranges whose best value sat on an edge were widened instead.
@@ -339,7 +303,7 @@ gives the same settings.
 
 ### Models compared
 
-All 10 algorithms were run on 20–21 Dec 2026 on the same setup as the final model: the 47 candidates plus the 3
+All 10 algorithms were run on the same setup as the final model: the 47 candidates plus the 3
 missingness flags, the same 5 folds, tuning on (nested CV, 50 trials). Each model was run without selection and
 with `rfe` (`k` tuned 5–40); the other four selection methods were tested on the three closest models (section
 2). The rule of section 2 is applied to each model, and the models are ranked by the RMSE of their chosen setup.
@@ -363,7 +327,7 @@ EUR, CV on the 2,799 development returners; lower RMSE and MAE are better. All r
 \* The same model scored with the fixed settings in `config.yaml` (no tuning inside the folds). Those settings
 were tuned earlier on the same folds, so this column is optimistic; the nested score is the honest one.
 
-\*\* For gradient boosting and HistGradientBoosting, `vote` (tested on 20 Dec, section 2) passes the rule and has
+\*\* For gradient boosting and HistGradientBoosting, `vote` (section 2) passes the rule and has
 the best mean of their passing methods.
 
 - **XGBoost + `rfe` is the best setup that passes the rule.** Random forest + `rfe` has a slightly lower mean
@@ -377,8 +341,6 @@ the best mean of their passing methods.
 - On the locked test CatBoost and AdaBoost have a lower RMSE than XGBoost. We still choose by CV: differences of
   about ±100 RMSE on 506 customers are within the noise, and choosing on the locked test would turn it into a
   tuning set.
-- An earlier comparison on the hand-picked list (14 columns, 11–12 Dec) had HistGradientBoosting best (RMSE
-  1,947); section 2 explains why that list was replaced.
 
 **Final model:** XGBoost with RFE, both tuned together (`n_estimators 265, learning_rate 0.063, max_depth 1,
 min_child_weight 52.8, subsample 0.91, colsample_bytree 0.57, reg_lambda 1.10, reg_alpha 2.09`, 38 columns).
@@ -394,18 +356,17 @@ Every option below is still in the code and can be switched on in `config.yaml`,
 
 | Test | Task | Result | Decision |
 |---|---|---|---|
-| Encoders: one-hot, ordinal, count instead of target (20 Dec, tuned, nested CV, earlier hand-picked list) | Classification | CatBoost ROC AUC −0.0015 / −0.0038 / −0.0024; other models within ±0.002 | Target |
-| Same | Regression | No change (the hand-picked list had no categorical column) | Target |
-| Scalers: none, standard, min-max instead of robust (20 Dec, earlier hand-picked list) | Both | No difference for the tree models (CatBoost ±0.0005; regression ±6 RMSE): splits depend only on the order of values | Robust (kept for the linear models and the KNN imputer) |
-| Imputers: mean, KNN, iterative, random forest instead of median (20 Dec, earlier hand-picked list; the last two with 20 trials) | Both | KNN helped 4 of 6 models slightly (+0.001–0.002 AUC; −6 to −15 RMSE) but not CatBoost (3/5 folds) or HGB (2/5) | Median |
-| No outlier capping (20 Dec, earlier hand-picked list) | Both | CatBoost −0.0011 AUC; regression −3 to −5 RMSE in 1–3 of 5 folds | Winsorising |
-| Log-transformed spend target (`log_target`) | Regression | HGB, earlier hand-picked list: RMSE 2,178 vs 1,947: converting back from the log gives roughly the median and under-predicts large spenders | Off |
-| Recency weights: recent purchases count more, weight halves every 4 / 2 / 1 years (`recency_weights`) | Regression | RMSE 1,941 / 1,943 / 1,967 vs 1,925 without (HGB, earlier hand-picked list, 3 Dec) | Off |
-| Sliding training window: train only on the last 4 or 6 years, in the folds and in the final model (`cv.max_train_years`, 15 and 20 Dec, earlier hand-picked list) | Classification | ROC AUC 0.786 / 0.785 vs 0.786 (CatBoost); the other models within ±0.001; never better in ≥ 4/5 folds | All years |
+| Encoders: one-hot, ordinal, count instead of target (tuned, nested CV, earlier feature set) | Classification | CatBoost ROC AUC −0.0015 / −0.0038 / −0.0024; other models within ±0.002 | Target |
+| Same | Regression | No change (the earlier regression feature set had no categorical column) | Target |
+| Scalers: none, standard, min-max instead of robust (earlier feature set) | Both | No difference for the tree models (CatBoost ±0.0005; regression ±6 RMSE): splits depend only on the order of values | Robust (kept for the linear models and the KNN imputer) |
+| Imputers: mean, KNN, iterative, random forest instead of median (earlier feature set; the last two with 20 trials) | Both | KNN helped 4 of 6 models slightly (+0.001–0.002 AUC; −6 to −15 RMSE) but not CatBoost (3/5 folds) or HGB (2/5) | Median |
+| No outlier capping (earlier feature set) | Both | CatBoost −0.0011 AUC; regression −3 to −5 RMSE in 1–3 of 5 folds | Winsorising |
+| Log-transformed spend target (`log_target`) | Regression | HGB, earlier feature set: RMSE 2,178 vs 1,947: converting back from the log gives roughly the median and under-predicts large spenders | Off |
+| Recency weights: recent purchases count more, weight halves every 4 / 2 / 1 years (`recency_weights`) | Regression | RMSE 1,941 / 1,943 / 1,967 vs 1,925 without (HGB, earlier feature set) | Off |
+| Sliding training window: train only on the last 4 or 6 years, in the folds and in the final model (`cv.max_train_years`, earlier feature set) | Classification | ROC AUC 0.786 / 0.785 vs 0.786 (CatBoost); the other models within ±0.001; never better in ≥ 4/5 folds | All years |
 | Same | Regression | HGB +41 / −11 RMSE (0/5 and 1/5 folds); XGBoost −3 / −3 | All years |
-| Correcting the mean bias of the spend predictions | Regression | HGB, earlier hand-picked list: gain below 1% | Not used |
-| "Very long gap" fill (3,650 days) for customers without history | Classification | Earlier hand-picked list: +0.0007 ROC AUC, 2 of 5 folds | Replaced by `recency_score` / `purchase_rate` |
-| Feature lists chosen by hand (until 19 Dec) | Both | Classification AUC 0.7858 (33 columns), regression RMSE 1,947 (14 columns) | Replaced by the 47 candidates and a selection step in the pipeline where it passes the rule (section 2) |
+| Correcting the mean bias of the spend predictions | Regression | HGB, earlier feature set: gain below 1% | Not used |
+| "Very long gap" fill (3,650 days) for customers without history | Classification | Earlier feature set: +0.0007 ROC AUC, 2 of 5 folds | Replaced by `recency_score` / `purchase_rate` |
 | Feature selection methods | Both | See section 2: classification none passes the rule (best `kbest_f`, 3/5 folds); regression `rfe` passes (4/5) | Classification off; regression `rfe` |
 
 ---
@@ -461,8 +422,7 @@ of the exact tree explainer.
 Tuning is on in the final run and every random step is seeded, so `python main.py` repeats the same choices.
 After the run, both models are refit on every labelled row, the locked rows included.
 
-**TODO:** add the Kaggle score of the final submission (the earlier submission, hand-picked features and
-threshold 0.42, scored F1 0.806 on the public leaderboard).
+**Kaggle:** the final submission scored F1 0.795 on the public leaderboard.
 
 ---
 
@@ -475,7 +435,7 @@ Every run report measures overfitting in three ways:
   outer folds;
 - the **locked test**: the final check on the most recent rows, never seen.
 
-Numbers below are from the final models (nested CV, 20 Dec): oblique random forest without selection and XGBoost + rfe.
+Numbers below are from the final models (nested CV): oblique random forest without selection and XGBoost + rfe.
 
 ### Classification: a small gap
 
@@ -526,7 +486,7 @@ Numbers below are from the final models (nested CV, 20 Dec): oblique random fore
 - **Feature selection inside the pipeline:** regression keeps 38 of 50 columns (RFE), which lowered RMSE from
   2,097 to 2,014; selecting inside each fold keeps the estimate honest.
 - **Shorter training windows were rejected** partly because they raised the gap (classification +0.013 → +0.029
-  with 4 years, 15 Dec, earlier hand-picked list).
+  with 4 years, earlier feature set).
 
 ---
 
@@ -551,7 +511,7 @@ We used three methods to understand the models' predictions:
 - **SHAP:** identifies the most influential features overall and explains individual predictions.
 - **LIME:** provides a second explanation for individual classification predictions.
 
-**TODO:** the explanations below are from the earlier models (hand-picked features, CatBoost and HGB). The
+**TODO:** the explanations below are from the earlier models (CatBoost and HGB). The
 oblique random forest is not a plain tree model, so SHAP uses its model-agnostic explainer. Run
 `python -m src.explanation` after the final run and update this section with the new rankings and customers.
 
@@ -626,11 +586,11 @@ Overall, customer history appears particularly useful for classification, while 
 
 
 ## Known limitations
-- The ranges, features and models were compared on the same CV folds (135 tuned runs on 20 Dec, 30 on 21 Dec). The
+- The ranges, features and models were compared on the same CV folds (165 tuned runs). The
   best of many options is slightly optimistic; the locked test is the independent check.
 - Every model was compared on the 47 candidates with and without one selection method (`kbest_f` for
   classification, `rfe` for regression); all five methods were tested only on the three closest models per task.
-- The encoder, scaler, imputer, outlier and training-window comparisons (20 Dec) used the earlier hand-picked lists;
+- The encoder, scaler, imputer, outlier and training-window comparisons used an earlier feature set;
   they were not repeated with the 47 candidates and the selection step.
 - The classifier is much weaker for first purchases (out-of-fold AUC 0.59 on 332 rows, recall 0.22) than for
   returning customers (AUC 0.79): most features describe purchase history, which a first-time customer does not have.

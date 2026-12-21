@@ -55,11 +55,15 @@ def oblique_random_forest(task: str = "classification", n_estimators: int = 100,
     combinations of the features (a new set per tree), so its splits are hyperplanes. `tree_params` go to every
     tree (`max_features` defaults to "sqrt").
     """
+    # Each split sees a random subset of the projected columns, so the trees differ (as in a random forest).
     tree_params.setdefault("max_features", "sqrt")
     tree_cls, bag_cls = ((DecisionTreeClassifier, BaggingClassifier) if task == "classification"
                          else (DecisionTreeRegressor, BaggingRegressor))
+
     oblique_tree = Pipeline([("project", SparseRandomProjection(n_components=n_components, density=density)),
                              ("tree", tree_cls(**tree_params))])
+
+    # Bagging: n_estimators trees, each on a bootstrap sample with its own projection; predictions are averaged.
     return bag_cls(estimator=oblique_tree, n_estimators=n_estimators, random_state=random_state, n_jobs=n_jobs)
 
 
@@ -81,6 +85,7 @@ def _catboost(task, **params):
     return (CatBoostClassifier if task == "classification" else CatBoostRegressor)(**params)
 
 
+# config.yaml `model.<task>.type` -> the function that builds the model.
 _MODELS = {
     "classification": {
         "dummy": DummyClassifier,
@@ -113,6 +118,7 @@ _MODELS = {
 
 
 def _log1p_nonneg(y):
+    """log(1 + spend), negative values clipped to 0."""
     return np.log1p(np.clip(y, 0, None))
 
 
@@ -129,10 +135,13 @@ def build_model(model_config: dict, task: str = "classification"):
     """
     options = _MODELS[task]
     model_type = model_config["type"]
+
     if model_type not in options:
         raise ValueError(f"Unknown {task} model type: {model_type}. Options: {list(options)}")
+
     model = options[model_type](**(model_config.get("params") or {}))
 
+    # Off in the final setup: it predicts roughly the median and under-predicts large spenders.
     if task == "regression" and model_config.get("log_target", False):
         model = TransformedTargetRegressor(regressor=model, func=_log1p_nonneg, inverse_func=_expm1_nonneg)
     return model
@@ -156,11 +165,13 @@ class VoteSelector(SelectorMixin, BaseEstimator):
 
     def fit(self, X, y, sample_weight=None):
         """`sample_weight` (the recency weights, when they are on) is passed to all three voting models."""
+        # Three different voters: forest and booster (non-linear), lasso (linear, sets useless columns to 0).
         if self.task == "classification":
             forest = RandomForestClassifier(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1)
             booster = GradientBoostingClassifier(random_state=self.random_state)
             lasso = LogisticRegression(l1_ratio=1.0, C=0.01, solver="liblinear")
         else:
+            # Skewed spend: log and standardise, so a few huge customers don't decide the votes.
             y = np.log1p(np.clip(np.asarray(y, dtype=float), 0, None))
             y = (y - y.mean()) / (y.std() + 1e-12)
             forest = RandomForestRegressor(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1)
@@ -169,19 +180,23 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         for voter in (forest, booster, lasso):
             voter.fit(X, y, sample_weight=sample_weight)
 
+        # Votes per column (0-3): importance above average (forest, booster), coefficient not 0 (lasso).
         coef = np.ravel(lasso.coef_)
         self.votes_ = ((forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
                        + (booster.feature_importances_ > booster.feature_importances_.mean())
                        + (np.abs(coef) > 1e-8))
+
         self.support_ = self.votes_ >= self.min_votes
         if not self.support_.any():                      # tiny training part: never leave the model with 0 features
             self.support_ = self.votes_ == self.votes_.max()
+
         self.n_features_in_ = len(self.support_)
         if hasattr(X, "columns"):
             self.feature_names_in_ = np.asarray(X.columns, dtype=object)
         return self
 
     def _get_support_mask(self):
+        # Used by scikit-learn to keep the selected columns.
         return self.support_
 
 
@@ -209,17 +224,24 @@ def build_selector(selection_config: dict, task: str = "classification"):
       from_model         random-forest importance above `threshold` ("mean" or "median") (embedded)
     """
     method = selection_method(selection_config, task)
+
+    # With tuning on, k is tuned (5-40); config.yaml's k is used only with tuning off.
     k = selection_config.get("k", 10)
     seed = selection_config.get("random_state")
     clf = task == "classification"
     if method == "vote":
         return VoteSelector(min_votes=selection_config.get("min_votes", 2), random_state=seed, task=task)
     if method == "kbest_f":
+        # F statistic: each column judged alone.
         return SelectKBest(f_classif if clf else f_regression, k=k)
     if method == "kbest_mutual_info":
+        # Mutual information: also non-linear relations, still one column at a time (seeded).
         return SelectKBest(partial(mutual_info_classif if clf else mutual_info_regression, random_state=seed), k=k)
     if method == "rfe":
+        # RFE: fit, drop the smallest coefficient, refit, until k columns remain.
         return RFE(LogisticRegression(max_iter=2000) if clf else LinearRegression(), n_features_to_select=k)
+
+    # from_model: keeps columns with random-forest importance above the mean (or median).
     forest = (RandomForestClassifier if clf else RandomForestRegressor)(
         n_estimators=200, min_samples_leaf=20, random_state=seed, n_jobs=-1)
     return SelectFromModel(forest, threshold=selection_config.get("threshold", "mean"))
@@ -249,6 +271,7 @@ def recency_weights(dates, half_life_years: float) -> np.ndarray:
     """
     dates = pd.Series(pd.to_datetime(np.asarray(dates)))
     age_years = (dates.max() - dates).dt.days / 365.25
+    # Example, half-life 4 years: today -> 1, 4 years old -> 0.5, 8 years old -> 0.25.
     weights = 0.5 ** (age_years / half_life_years)
     return (weights / weights.mean()).to_numpy()
 
@@ -285,6 +308,11 @@ def enabled_for(setting, task: str) -> bool:
     return bool(setting)
 
 
+def value_for(setting, task: str):
+    """A config value written once for both tasks (e.g. 50) or per task ({classification: 100, regression: 50})."""
+    return setting.get(task) if isinstance(setting, dict) else setting
+
+
 def build_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict = None,
                    task: str = "classification", memory=None, recency_config: dict = None) -> Pipeline:
     """
@@ -295,10 +323,12 @@ def build_pipeline(preprocessing_config: dict, model_config: dict, selection_con
     preprocessing and selection steps.
     With `recency_config["enabled"]` the model is trained with recency weights (RecencyWeightedPipeline).
     """
+
     steps = [("prep", build_preprocessor(preprocessing_config, task=task))]
     if selection_config and enabled_for(selection_config.get("enabled", False), task):
         steps.append(("select", build_selector(selection_config, task)))
     steps.append(("model", build_model(model_config, task)))
+
     if recency_config and recency_config.get("enabled", False):
         if model_config["type"] == "oblique_random_forest":      # its trees sit in a Pipeline, which takes no weights
             raise ValueError("Recency weights don't work with oblique_random_forest: switch them off for this task.")
