@@ -4,13 +4,19 @@ Client interface + commercial dashboard (ETAI 2026/27 - Everything & Then Some).
 Run from the project root, after `python main.py` has saved the models:
     streamlit run app.py
 
+Four pages:
+  Client Interface     one purchase (typed in or from a JSON file): predictions + waterfall explanation
+  Commercial Overview  all purchases of test.csv, with filters and the customer clusters (open-ended part 1)
+  Errors               reliability by customer type (open-ended part 2: results/open_ended/*.csv)
+  Explainability       global SHAP / permutation plots from results/shap/
+
 It follows the same path as main.py (load_data -> prepare_dataset -> split_features_target) and uses the
 fitted pipelines saved in models/. It never retrains anything.
 """
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import altair as alt
@@ -28,33 +34,42 @@ from src.data import load_data  # noqa: E402
 from src.preprocessing import prepare_dataset, split_features_target  # noqa: E402
 
 st.set_page_config(page_title="Everything & Then Some", page_icon="📦", layout="wide")
+alt.data_transformers.disable_max_rows()
 
 # ----------------------------------------------------------------------------- style
-ORANGE, DARK, SOFT, GREY = "#FF7518", "#2B2B2B", "#FFC49B", "#6B6B6B"
-SEG_KEY, SEG_KEEP, SEG_WIN = "Key accounts", "Maintain", "Win back"
-SEG_COLORS = {SEG_KEY: ORANGE, SEG_KEEP: SOFT, SEG_WIN: DARK}
+ORANGE, DARK, GREY = "#FF7518", "#2B2B2B", "#6B6B6B"
+HV, GP, AR, LP = "High Value", "Growth Potential", "At Risk", "Low Priority"      # clusters of open_ended.py
+CLUSTERS = {
+    HV: ("Likely to return, high spend", ORANGE),
+    GP: ("Likely to return, lower spend", "#FFB070"),
+    AR: ("Unlikely to return, high spend", DARK),
+    LP: ("Unlikely to return, lower spend", "#B5B5B5"),
+}
+CLUSTER_SCALE = alt.Scale(domain=list(CLUSTERS), range=[v[1] for v in CLUSTERS.values()])
 
-CSS = f"""
+st.markdown(f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Amatic+SC:wght@700&display=swap');
-.hero-title {{ font-family: 'Amatic SC', cursive; font-weight: 700; font-size: 5.2rem; line-height: 0.95;
-              color: {ORANGE}; margin: 0.2rem 0 0.4rem 0; }}
-.hero-sub {{ font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.35rem; color: #111;
-            margin-bottom: 0.8rem; }}
+.block-container {{ padding-top: 3.2rem; max-width: 1150px; }}
+.hero-title {{ font-family: 'Amatic SC', cursive; font-weight: 700; font-size: 3.6rem; line-height: 1.15;
+              color: {ORANGE}; margin: 0; }}
+.hero-sub {{ font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.05rem; color: #111;
+            margin-bottom: 0.5rem; }}
 .hero-band {{ background: {ORANGE}; color: white; text-align: center; font-family: Arial, Helvetica, sans-serif;
-             font-weight: 700; font-size: 1.15rem; padding: 0.55rem 0; margin-bottom: 1rem; }}
-.sec {{ display: inline-block; font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.5rem;
-       color: #111; border-bottom: 4px solid {ORANGE}; padding-bottom: 4px; margin: 1.2rem 0 0.9rem 0; }}
-.card {{ background: #FFF6EE; border: 1px solid #F3DCC8; border-left: 6px solid {ORANGE}; border-radius: 10px;
-        padding: 14px 18px; margin-bottom: 14px; }}
-.card-label {{ font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: {GREY}; font-weight: 700; }}
-.card-value {{ font-size: 2rem; font-weight: 700; color: #1E1E1E; line-height: 1.25; }}
-.card-note {{ font-size: 0.85rem; color: {GREY}; }}
-.card ul {{ margin: 0.4rem 0 0 1.1rem; padding: 0; color: #1E1E1E; }}
+             font-weight: 700; font-size: 0.95rem; padding: 0.35rem 0; margin-bottom: 0.6rem; }}
+.sec {{ display: inline-block; font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.2rem;
+       color: #111; border-bottom: 3px solid {ORANGE}; padding-bottom: 2px; margin: 0.6rem 0 0.6rem 0; }}
+.card {{ background: #FFF6EE; border: 1px solid #F3DCC8; border-left: 5px solid {ORANGE}; border-radius: 8px;
+        padding: 8px 14px; margin-bottom: 8px; }}
+.card-label {{ font-size: 0.68rem; letter-spacing: 0.07em; text-transform: uppercase; color: {GREY}; font-weight: 700; }}
+.card-value {{ font-size: 1.55rem; font-weight: 700; color: #1E1E1E; line-height: 1.25; }}
+.card-note {{ font-size: 0.78rem; color: {GREY}; }}
+.mini {{ background: #FAFAFA; border: 1px solid #EEE; border-left: 5px solid #CCC; border-radius: 8px;
+        padding: 6px 12px; margin-bottom: 8px; font-size: 0.85rem; line-height: 1.35; }}
+.mini span {{ color: {GREY}; font-size: 0.78rem; }}
 button[data-baseweb="tab"] {{ font-weight: 700; }}
 </style>
-"""
-st.markdown(CSS, unsafe_allow_html=True)
+""", unsafe_allow_html=True)
 
 
 def section(title: str):
@@ -66,26 +81,26 @@ def card(label: str, value: str, note: str = "") -> str:
             f'<div class="card-note">{note}</div></div>')
 
 
-# Fields the user can edit (first matching raw column name is used; fields that do not exist are skipped)
+# Fields of the current purchase shown in the form (first matching raw column name is used)
 CURRENT_FIELDS = {
     "Total amount due (€)": ["total_amount_due", "Total a Pagar"],
     "Shipping (€)": ["shipping_cost", "Total Portes"],
     "Line discount (€)": ["line_discount", "Total Desc_ Linha"],
     "Global discount (€)": ["global_discount", "Total Desc_ Global"],
     "Number of lines": ["detail_count", "N_ Detalhes"],
-    "Number of invoices": ["invoice_count_current_purchase"],
 }
 HISTORY_FIELDS = {
     "Previous purchases": ["prior_purchase_count"],
-    "Purchases, last 30 days": ["purchase_count_30d"],
-    "Purchases, last 90 days": ["purchase_count_90d"],
-    "Purchases, last 180 days": ["purchase_count_180d"],
-    "Purchases, last 365 days": ["purchase_count_365d"],
-    "Spend, last 30 days (€)": ["spend_30d"],
-    "Spend, last 90 days (€)": ["spend_90d"],
-    "Spend, last 180 days (€)": ["spend_180d"],
-    "Spend, last 365 days (€)": ["spend_365d"],
-    "Days since previous purchase": ["days_since_previous_purchase"],
+    "Invoices in this purchase": ["invoice_count_current_purchase"],
+    "Purchases, 30 days": ["purchase_count_30d"],
+    "Purchases, 90 days": ["purchase_count_90d"],
+    "Purchases, 180 days": ["purchase_count_180d"],
+    "Purchases, 365 days": ["purchase_count_365d"],
+    "Spend, 30 days (€)": ["spend_30d"],
+    "Spend, 90 days (€)": ["spend_90d"],
+    "Spend, 180 days (€)": ["spend_180d"],
+    "Spend, 365 days (€)": ["spend_365d"],
+    "Days since last purchase": ["days_since_previous_purchase"],
 }
 FEATURE_LABELS = {
     "purchase_count_30d": "Purchases, last 30 days", "purchase_count_90d": "Purchases, last 90 days",
@@ -93,22 +108,22 @@ FEATURE_LABELS = {
     "spend_30d": "Spend, last 30 days", "spend_90d": "Spend, last 90 days", "spend_180d": "Spend, last 180 days",
     "spend_365d": "Spend, last 365 days", "prior_purchase_count": "Previous purchases",
     "prior_total_spend": "Total spend so far", "customer_tenure_days": "Customer tenure (days)",
-    "days_since_previous_purchase": "Days since previous purchase", "prior_mean_gap_days": "Usual gap between purchases (days)",
-    "prior_std_gap_days": "Variation of the gap between purchases", "recency_score": "Recency score",
-    "purchase_rate": "Purchase rate", "overdue_ratio": "Overdue ratio (late vs. usual rhythm)",
-    "purchase_frequency": "Purchase frequency", "spend_volatility": "Spend volatility",
-    "spend_per_year": "Spend per year", "avg_spend_per_purchase": "Average spend per purchase",
-    "prior_mean_purchase_value": "Average past purchase value", "prior_std_purchase_value": "Variation of past purchase value",
-    "prior_min_purchase_value": "Smallest past purchase", "prior_max_purchase_value": "Largest past purchase",
-    "current_vs_prior_mean": "Current vs. usual purchase value", "spend_ratio_90_365": "Spend ratio (90 vs. 365 days)",
-    "total_amount_due": "Current purchase amount", "shipping_cost": "Shipping cost", "line_discount": "Line discount",
-    "global_discount": "Global discount", "discount_rate": "Discount rate", "margin_rate": "Margin rate",
-    "detail_count": "Lines in this purchase", "invoice_count_current_purchase": "Invoices in this purchase",
-    "value_per_invoice": "Value per invoice", "spend_per_detail": "Spend per line",
-    "is_first_purchase": "First purchase", "has_shipping": "Has shipping", "has_discount": "Has discount",
-    "purchase_month": "Month of purchase", "purchase_dayofweek": "Day of week", "payment_type": "Payment type",
-    "salesperson": "Salesperson", "transport_method": "Transport method", "document_series": "Document series",
-    "postal_area": "Postal area",
+    "days_since_previous_purchase": "Days since last purchase", "prior_mean_gap_days": "Usual gap between purchases",
+    "prior_std_gap_days": "Variation of the purchase gap", "recency_score": "Recency score",
+    "purchase_rate": "Purchase rate", "overdue_ratio": "Overdue ratio", "purchase_frequency": "Purchase frequency",
+    "spend_volatility": "Spend volatility", "spend_per_year": "Spend per year",
+    "avg_spend_per_purchase": "Average spend per purchase", "prior_mean_purchase_value": "Average past purchase",
+    "prior_std_purchase_value": "Variation of past purchases", "prior_min_purchase_value": "Smallest past purchase",
+    "prior_max_purchase_value": "Largest past purchase", "current_vs_prior_mean": "Current vs. usual purchase",
+    "spend_ratio_90_365": "Spend ratio 90 vs. 365 days", "total_amount_due": "Current purchase amount",
+    "shipping_cost": "Shipping cost", "line_discount": "Line discount", "global_discount": "Global discount",
+    "discount_rate": "Discount rate", "margin_rate": "Margin rate", "detail_count": "Lines in this purchase",
+    "invoice_count_current_purchase": "Invoices in this purchase", "value_per_invoice": "Value per invoice",
+    "spend_per_detail": "Spend per line", "is_first_purchase": "First purchase", "has_shipping": "Has shipping",
+    "has_discount": "Has discount", "purchase_month": "Month of purchase", "purchase_dayofweek": "Day of week",
+    "payment_type": "Payment type", "salesperson": "Salesperson", "transport_method": "Transport method",
+    "document_series": "Document series", "postal_area": "Postal area", "island": "Island",
+    "municipality": "Municipality", "city": "City", "commercial_region": "Commercial region",
 }
 
 
@@ -153,31 +168,56 @@ def predict_features(ctx: dict, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def predict_rows(ctx: dict, raw: pd.DataFrame) -> pd.DataFrame:
-    return predict_features(ctx, build_features(ctx, raw))
+def assign_cluster(prob, spend, threshold: float, median_spend: float) -> np.ndarray:
+    """The four clusters of open_ended.py: probability threshold x median predicted spend."""
+    prob, spend = np.asarray(prob, dtype=float), np.asarray(spend, dtype=float)
+    return np.select([(prob >= threshold) & (spend >= median_spend), (prob >= threshold) & (spend < median_spend),
+                      (prob < threshold) & (spend >= median_spend)], [HV, GP, AR], default=LP)
 
 
-def spend_cutoff(scored: pd.DataFrame) -> float:
-    """Key accounts = predicted to return AND in the top quartile of predicted spend among returners."""
-    return float(scored.loc[scored["returns"] == 1, "spend_if_returns"].quantile(0.75))
+LOCATION_CANDIDATES = ["postal_area"]        # a feature of the models (island, city... are dropped as redundant)
+
+
+def find_location(ctx: dict, raw: pd.DataFrame, X: pd.DataFrame):
+    """The location feature of the models (postal area), from the model inputs."""
+    cust = ctx["config"]["data"]["customer_column"]
+    clients = ctx["clients"]
+    for name in LOCATION_CANDIDATES:
+        s = None
+        if name in X.columns:
+            s = X[name]
+        elif name in raw.columns:
+            s = raw[name]
+        elif name in clients.columns and cust in clients.columns and cust in raw.columns:
+            s = raw[cust].map(clients.drop_duplicates(cust).set_index(cust)[name])
+        if s is not None and 2 <= s.nunique() <= 80:
+            return name, s.fillna("Unknown").astype(str).reset_index(drop=True)
+    return None, None
 
 
 @st.cache_data(show_spinner="Scoring every purchase in test.csv...")
-def score_test() -> pd.DataFrame:
+def score_test() -> dict:
     ctx = load_everything()
     cfg = ctx["config"]["data"]
-    preds = predict_rows(ctx, ctx["df_test"])
-    base = ctx["df_test"].reset_index(drop=True)
-    id_cols = [c for c in (cfg["id_column"], cfg["customer_column"], cfg["date_column"]) if c in base.columns]
-    scored = pd.concat([base[id_cols], preds], axis=1)
-    scored["segment"] = np.select([scored["returns"] == 0, scored["spend_if_returns"] >= spend_cutoff(scored)],
-                                  [SEG_WIN, SEG_KEY], default=SEG_KEEP)
-    return scored
+    raw = ctx["df_test"].reset_index(drop=True)
+    X = build_features(ctx, raw).reset_index(drop=True)
+    preds = predict_features(ctx, X)
+    id_cols = [c for c in (cfg["id_column"], cfg["customer_column"]) if c in raw.columns]
+    scored = pd.concat([raw[id_cols], preds], axis=1)
+    median = float(scored["spend_if_returns"].median())
+    scored["cluster"] = assign_cluster(scored["prob_return"], scored["spend_if_returns"], ctx["threshold"], median)
+    scored["first_purchase"] = (pd.to_numeric(X["is_first_purchase"], errors="coerce")
+                                if "is_first_purchase" in X.columns else np.nan)
+    scored["tenure_years"] = (pd.to_numeric(X["customer_tenure_days"], errors="coerce") / 365.25
+                              if "customer_tenure_days" in X.columns else np.nan)
+    loc_name, loc = find_location(ctx, raw, X)
+    scored["location"] = loc.values if loc is not None else None
+    return {"df": scored, "median": median, "location_name": loc_name}
 
 
-# ----------------------------------------------------------------------------- explanations (Shapley values)
+# ----------------------------------------------------------------------------- explanation (Shapley values)
 @st.cache_resource(show_spinner=False)
-def load_background(n_rows: int = 150) -> pd.DataFrame:
+def load_background(n_rows: int = 100) -> pd.DataFrame:
     """Reference purchases for the explanation: a sample of the (cleaned) training rows."""
     ctx = load_everything()
     prepared = prepare_dataset(ctx["df_train"].copy(), ctx["clients"], ctx["config"], training=True)
@@ -185,7 +225,7 @@ def load_background(n_rows: int = 150) -> pd.DataFrame:
     return X.sample(min(n_rows, len(X)), random_state=42).reset_index(drop=True)
 
 
-def shapley_values(predict_fn, x_row: pd.DataFrame, background: pd.DataFrame, n_pairs: int = 25, seed: int = 42):
+def shapley_values(predict_fn, x_row: pd.DataFrame, background: pd.DataFrame, n_pairs: int = 20, seed: int = 42):
     """
     Shapley values of one purchase, estimated by random permutations (the idea behind SHAP, model-agnostic).
     For each random order of the features, start from a reference purchase and switch the features to this
@@ -237,8 +277,10 @@ def explain_cached(task: str, x_row: pd.DataFrame):
 
 
 def fmt_value(v) -> str:
-    if pd.isna(v):
+    if v is None or (not isinstance(v, str) and pd.isna(v)):
         return "missing"
+    if isinstance(v, str):
+        return v
     if isinstance(v, (int, np.integer)):
         return f"{v:,}"
     try:
@@ -248,33 +290,43 @@ def fmt_value(v) -> str:
         return str(v)
 
 
-def explanation_chart(phi: pd.Series, x_row: pd.DataFrame, base: float, pred: float, task: str, top: int = 8):
+def waterfall_chart(phi: pd.Series, x_row: pd.DataFrame, base: float, task: str, top: int = 6):
+    """Waterfall: average purchase -> the biggest feature effects -> this purchase."""
     if task == "classification":
-        scale, axis_title = 100.0, "Effect on the probability of returning (percentage points)"
-        title, sub = "Why this probability?", (f"Average purchase: {base:.0%}  →  this purchase: {pred:.0%}. "
-                                               "Orange pushes it up, dark pushes it down.")
-        text = lambda v: f"{v:+.1f} pts"
+        scale, title, axis_title = 100.0, "Why this return probability?", "Probability of returning (%)"
+        total = lambda v: f"{v:.0f}%"
+        step = lambda v: f"{v:+.1f} pts"
     else:
-        scale, axis_title = 1.0, "Effect on the predicted spend (€)"
-        title, sub = "Why this spend?", (f"Average purchase: €{base:,.0f}  →  this purchase: €{pred:,.0f} (if they return). "
-                                         "Orange pushes it up, dark pushes it down.")
-        text = lambda v: f"{'+' if v >= 0 else '−'}€{abs(v):,.0f}"
-    s = (phi * scale).sort_values(key=np.abs, ascending=False).head(top)
-    df = pd.DataFrame({"label": [f"{pretty(f)} = {fmt_value(x_row.iloc[0][f])}" for f in s.index],
-                       "effect": s.values, "text": [text(v) for v in s.values]})
+        scale, title, axis_title = 1.0, "Why this spend?", "Predicted spend if they return (€)"
+        total = lambda v: f"€{v:,.0f}"
+        step = lambda v: f"{'+' if v >= 0 else '−'}€{abs(v):,.0f}"
+    s = (phi * scale).sort_values(key=np.abs, ascending=False)
+    cum = base * scale
+    rows = [{"label": "Average purchase", "start": 0.0, "end": cum, "kind": "Total", "text": total(cum)}]
+    for feature, v in s.head(top).items():
+        rows.append({"label": f"{pretty(feature)} = {fmt_value(x_row.iloc[0][feature])}", "start": cum,
+                     "end": cum + v, "kind": "Raises" if v >= 0 else "Lowers", "text": step(v)})
+        cum += v
+    if len(s) > top:
+        v = float(s.iloc[top:].sum())
+        rows.append({"label": f"{len(s) - top} other features", "start": cum, "end": cum + v,
+                     "kind": "Raises" if v >= 0 else "Lowers", "text": step(v)})
+        cum += v
+    rows.append({"label": "This purchase", "start": 0.0, "end": cum, "kind": "Total", "text": total(cum)})
+    df = pd.DataFrame(rows)
+    df["xmax"] = df[["start", "end"]].max(axis=1)
     order = df["label"].tolist()
-    base_chart = alt.Chart(df).encode(y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=300)))
-    bars = base_chart.mark_bar().encode(
-        x=alt.X("effect:Q", title=axis_title, scale=alt.Scale(padding=45)),
-        color=alt.condition(alt.datum.effect > 0, alt.value(ORANGE), alt.value(DARK)),
+    lo, hi = min(0.0, float(df[["start", "end"]].min().min())), float(df["xmax"].max())
+    y = alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=260, labelFontSize=12, labelOverlap=False))
+    colors = alt.Scale(domain=["Total", "Raises", "Lowers"], range=["#9A9A9A", ORANGE, DARK])
+    bars = alt.Chart(df).mark_bar(size=22).encode(
+        y=y, x=alt.X("start:Q", title=axis_title, scale=alt.Scale(domain=[lo, hi + (hi - lo) * 0.2], nice=False)),
+        x2="end:Q", color=alt.Color("kind:N", scale=colors, legend=None),
         tooltip=[alt.Tooltip("label:N", title="Feature"), alt.Tooltip("text:N", title="Effect")])
-    pos = base_chart.transform_filter(alt.datum.effect >= 0).mark_text(align="left", dx=4, fontWeight="bold").encode(
-        x="effect:Q", text="text:N")
-    neg = base_chart.transform_filter(alt.datum.effect < 0).mark_text(align="right", dx=-4, fontWeight="bold").encode(
-        x="effect:Q", text="text:N")
-    zero = alt.Chart(pd.DataFrame({"z": [0]})).mark_rule(color="#999").encode(x="z:Q")
-    return alt.layer(bars, pos, neg, zero).properties(
-        title=alt.TitleParams(title, subtitle=sub, anchor="start", fontSize=16, subtitleColor=GREY), height=30 * top + 40)
+    text = alt.Chart(df).mark_text(align="left", dx=5, fontWeight="bold", fontSize=12).encode(
+        y=y, x="xmax:Q", text="text:N")
+    return alt.layer(bars, text).properties(
+        title=alt.TitleParams(title, anchor="start", fontSize=15), height=38 * len(df) + 50)
 
 
 # ----------------------------------------------------------------------------- input helpers
@@ -287,7 +339,7 @@ def customer_template(ctx: dict, customer_id) -> pd.DataFrame:
     cfg = ctx["config"]["data"]
     rows = ctx["all_raw"][ctx["all_raw"][cfg["customer_column"]] == customer_id]
     order = pd.to_datetime(rows[cfg["date_column"]], errors="coerce").sort_values()
-    return rows.loc[[order.index[-1]]].copy()
+    return rows.loc[[order.index[-1]]].copy().astype(object)
 
 
 def new_customer_template(ctx: dict) -> pd.DataFrame:
@@ -295,7 +347,7 @@ def new_customer_template(ctx: dict) -> pd.DataFrame:
     cfg = ctx["config"]["data"]
     col = find_col(ctx["df_train"], ["prior_purchase_count"])
     first = ctx["df_train"][ctx["df_train"][col] == 0] if col else ctx["df_train"].iloc[0:0]
-    row = (first if len(first) else ctx["df_test"]).iloc[[0]].copy()
+    row = (first if len(first) else ctx["df_test"]).iloc[[0]].copy().astype(object)
     ids, cust = ctx["all_raw"][cfg["customer_column"]], cfg["customer_column"]
     if pd.api.types.is_numeric_dtype(ids):
         known = [ids.max()]
@@ -307,29 +359,331 @@ def new_customer_template(ctx: dict) -> pd.DataFrame:
     return row
 
 
-def number_fields(row: pd.DataFrame, fields: dict, key_prefix: str):
+def num_input(container, label: str, row: pd.DataFrame, names: list, key: str):
+    col = find_col(row, names)
+    if col is None:
+        return
     idx = row.index[0]
-    for label, names in fields.items():
-        col = find_col(row, names)
+    current = pd.to_numeric(row.at[idx, col], errors="coerce")
+    value = container.number_input(label, value=float(0 if pd.isna(current) else current), step=1.0, key=key)
+    if pd.isna(current) and value == 0.0:
+        return                                          # a missing value stays missing unless the user types one
+    row.at[idx, col] = value
+
+
+def date_input(container, row: pd.DataFrame, date_col: str, key: str):
+    idx = row.index[0]
+    original = row.at[idx, date_col]
+    current = pd.to_datetime(original, errors="coerce")
+    chosen = container.date_input("Purchase date", value=current.date() if pd.notna(current) else date.today(), key=key)
+    row[date_col] = pd.Timestamp(chosen) if isinstance(original, (pd.Timestamp, datetime)) else chosen.isoformat()
+
+
+def to_jsonable(d: dict) -> dict:
+    out = {}
+    for k, v in d.items():
+        if v is None or (not isinstance(v, (list, dict)) and pd.isna(v)):
+            out[k] = None
+        elif isinstance(v, (datetime, date)):
+            out[k] = str(v)[:10]
+        elif isinstance(v, np.bool_):
+            out[k] = bool(v)
+        elif isinstance(v, np.integer):
+            out[k] = int(v)
+        elif isinstance(v, np.floating):
+            out[k] = float(v)
+        else:
+            out[k] = v if isinstance(v, (int, float, str, bool)) else str(v)
+    return out
+
+
+def apply_json(row: pd.DataFrame, payload: dict, mapping: dict):
+    """Write the JSON fields into the template row. Keys may be the raw column, its English name, any case."""
+    inverse = {v: k for k, v in (mapping or {}).items()}
+    lower = {str(c).lower(): c for c in row.columns}
+    idx, unmatched = row.index[0], []
+    for key, value in payload.items():
+        if key in row.columns:
+            col = key
+        elif inverse.get(key) in row.columns:
+            col = inverse[key]
+        else:
+            col = lower.get(str(key).lower())
         if col is None:
+            unmatched.append(key)
             continue
-        current = pd.to_numeric(row.at[idx, col], errors="coerce")
-        value = st.number_input(label, value=float(0 if pd.isna(current) else current), step=1.0,
-                                key=f"{key_prefix}_{col}")
-        if pd.isna(current) and value == 0.0:
-            continue                                    # a missing value stays missing unless the user types one
-        row.at[idx, col] = value
+        row.at[idx, col] = np.nan if value is None else value
+    return row, unmatched
 
 
-def date_field(row: pd.DataFrame, date_col: str, key_prefix: str):
-    idx = row.index[0]
-    current = pd.to_datetime(row.at[idx, date_col], errors="coerce")
-    chosen = st.date_input("Purchase date", value=current.date() if pd.notna(current) else date.today(),
-                           key=f"{key_prefix}_date")
-    if pd.api.types.is_datetime64_any_dtype(row[date_col]):
-        row[date_col] = pd.Timestamp(chosen)
+def manual_inputs(ctx: dict):
+    cfg = ctx["config"]["data"]
+    r1, r2 = st.columns(4), st.columns(4)
+    mode = r1[0].selectbox("Customer type", ["Existing customer", "New customer"])
+    if mode == "Existing customer":
+        customer = r1[1].selectbox("Customer", sorted(ctx["all_raw"][cfg["customer_column"]].dropna().unique().tolist()))
+        row, prefix = customer_template(ctx, customer), f"old_{customer}"
     else:
-        row[date_col] = chosen.isoformat()
+        r1[1].text_input("Customer", "New (first purchase)", disabled=True)
+        row, prefix = new_customer_template(ctx), "new"
+    date_input(r1[2], row, cfg["date_column"], f"{prefix}_date")
+    slots = [r1[3], r2[0], r2[1], r2[2], r2[3]]
+    for slot, (label, names) in zip(slots, CURRENT_FIELDS.items()):
+        num_input(slot, label, row, names, f"{prefix}_{label}")
+    if mode == "Existing customer":
+        with st.expander("Customer history (optional, for what-if tests)"):
+            cols = st.columns(4)
+            for i, (label, names) in enumerate(HISTORY_FIELDS.items()):
+                num_input(cols[i % 4], label, row, names, f"{prefix}_h_{label}")
+    return row
+
+
+def json_inputs(ctx: dict):
+    cfg = ctx["config"]["data"]
+    c1, c2 = st.columns([3, 1])
+    upload = c1.file_uploader("Customer JSON", type="json", label_visibility="collapsed")
+    example = to_jsonable(new_customer_template(ctx).iloc[0].to_dict())
+    c2.download_button("Download example JSON", json.dumps(example, indent=2), "example_customer.json",
+                       "application/json", width="stretch")
+    if upload is None:
+        st.caption("Upload a JSON file with the purchase (same fields as test.csv). Fields left out use a first-purchase template.")
+        return None
+    try:
+        payload = json.load(upload)
+    except ValueError:
+        st.error("This file is not valid JSON.")
+        return None
+    if isinstance(payload, list):
+        payload = payload[0] if payload else {}
+    if not isinstance(payload, dict):
+        st.error("The JSON must be one object with the purchase fields.")
+        return None
+    customer = payload.get(cfg["customer_column"])
+    known = customer is not None and bool(ctx["all_raw"][cfg["customer_column"]].eq(customer).any())
+    row = customer_template(ctx, customer) if known else new_customer_template(ctx)
+    row, unmatched = apply_json(row, payload, cfg.get("column_mapping"))
+    st.caption(f"{len(payload) - len(unmatched)} fields read from the file"
+               f"{' (existing customer: history loaded)' if known else ''}.")
+    if unmatched:
+        st.warning("Ignored unknown fields: " + ", ".join(map(str, unmatched[:8])))
+    return row
+
+
+# ----------------------------------------------------------------------------- page 1: Client Interface
+def render_client(ctx: dict):
+    section("Client Interface")
+    with st.container(border=True):
+        method = st.radio("Input", ["Enter by hand", "Upload JSON"], horizontal=True, label_visibility="collapsed")
+        row = manual_inputs(ctx) if method == "Enter by hand" else json_inputs(ctx)
+    if row is None:
+        return
+    row = row.astype(object).infer_objects()
+    X_row = build_features(ctx, row)
+    res = predict_features(ctx, X_row).iloc[0]
+    scored = score_test()
+    cluster = assign_cluster([res.prob_return], [res.spend_if_returns], ctx["threshold"], scored["median"])[0]
+
+    k = st.columns(4)
+    k[0].markdown(card("Return probability", f"{res.prob_return:.1%}", f"Threshold {ctx['threshold']:.2f}"),
+                  unsafe_allow_html=True)
+    k[1].markdown(card("Decision", "Will return" if res.returns else "Will not return", f"Cluster: {cluster}"),
+                  unsafe_allow_html=True)
+    k[2].markdown(card("Predicted spend", f"€{res.spend_if_returns:,.0f}" if res.returns else "—",
+                       "Next 90 days" if res.returns else f"If they returned: €{res.spend_if_returns:,.0f}"),
+                  unsafe_allow_html=True)
+    k[3].markdown(card("Expected spend", f"€{res.expected_spend:,.0f}", "Probability × spend"), unsafe_allow_html=True)
+
+    with st.spinner("Explaining this prediction..."):
+        phi_c, base_c, _ = explain_cached("classification", X_row)
+        phi_r, base_r, _ = explain_cached("regression", X_row)
+    w1, w2 = st.columns(2, gap="large")
+    w1.altair_chart(waterfall_chart(phi_c, X_row, base_c, "classification"), width="stretch")
+    w2.altair_chart(waterfall_chart(phi_r, X_row, base_r, "regression"), width="stretch")
+    st.caption("Orange raises the prediction, dark lowers it. Shapley values (the idea behind SHAP) against "
+               "100 reference purchases; the 6 biggest effects are shown.")
+
+
+# ----------------------------------------------------------------------------- page 2: Commercial Overview
+def apply_filters(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
+    section("Filters")
+    mask = pd.Series(True, index=df.index)
+    with st.container(border=True):
+        f = st.columns(4)
+        ctype = f[0].selectbox("Customer type", ["All", "First purchase", "Returning customer"])
+        if ctype != "All":
+            mask &= df["first_purchase"] == (1 if ctype == "First purchase" else 0)
+        if meta["location_name"]:
+            places = f[1].multiselect(pretty(meta["location_name"]), sorted(df["location"].dropna().unique()),
+                                      placeholder="All")
+            if places:
+                mask &= df["location"].isin(places)
+        if df["tenure_years"].notna().any():
+            t_lo, t_hi = float(np.floor(df["tenure_years"].min())), float(np.ceil(df["tenure_years"].max()))
+            if t_hi > t_lo:
+                lo, hi = f[2].slider("Years as a customer", t_lo, t_hi, (t_lo, t_hi), step=0.5)
+                if (lo, hi) != (t_lo, t_hi):
+                    mask &= df["tenure_years"].between(lo, hi)
+        s_hi = float(np.ceil(df["spend_if_returns"].max() / 100) * 100)
+        lo, hi = f[3].slider("Predicted spend (€)", 0.0, s_hi, (0.0, s_hi), step=100.0)
+        if (lo, hi) != (0.0, s_hi):
+            mask &= df["spend_if_returns"].between(lo, hi)
+    return df[mask]
+
+
+def render_business(ctx: dict):
+    meta = score_test()
+    full, thr, median = meta["df"], ctx["threshold"], meta["median"]
+    df = apply_filters(full, meta)
+    if df.empty:
+        st.warning("No purchases match these filters.")
+        return
+
+    section("Key numbers")
+    at_risk = df[df["returns"] == 0]
+    k = st.columns(4)
+    k[0].markdown(card("Predicted return rate", f"{df['returns'].mean():.0%}",
+                       f"{int(df['returns'].sum()):,} of {len(df):,} purchases"), unsafe_allow_html=True)
+    k[1].markdown(card("Expected revenue", f"€{df['expected_spend'].sum():,.0f}", "Next 90 days"),
+                  unsafe_allow_html=True)
+    k[2].markdown(card("Win-back potential", f"€{at_risk['spend_if_returns'].sum():,.0f}",
+                       f"{len(at_risk):,} purchases predicted not to return"), unsafe_allow_html=True)
+    k[3].markdown(card("Purchases in view", f"{len(df):,}", f"{len(df) / len(full):.0%} of the test file"),
+                  unsafe_allow_html=True)
+
+    section("Customer clusters")
+    left, right = st.columns([2, 1], gap="large")
+    with left:
+        pts = alt.Chart(df[[ctx["config"]["data"]["customer_column"], "prob_return", "spend_if_returns", "cluster"]]).mark_circle(
+            size=45, opacity=0.65).encode(
+            x=alt.X("prob_return:Q", title="Probability of returning", scale=alt.Scale(domain=[0, 1]),
+                    axis=alt.Axis(format="%")),
+            y=alt.Y("spend_if_returns:Q", title="Predicted spend if they return (€)", scale=alt.Scale(type="sqrt")),
+            color=alt.Color("cluster:N", scale=CLUSTER_SCALE, legend=alt.Legend(orient="bottom", title=None)),
+            tooltip=[alt.Tooltip(f"{ctx['config']['data']['customer_column']}:N", title="Customer"),
+                     alt.Tooltip("prob_return:Q", title="Return probability", format=".0%"),
+                     alt.Tooltip("spend_if_returns:Q", title="Spend if returns (€)", format=",.0f"),
+                     alt.Tooltip("cluster:N", title="Cluster")])
+        vline = alt.Chart(pd.DataFrame({"x": [thr]})).mark_rule(color="black", strokeDash=[5, 4]).encode(x="x:Q")
+        hline = alt.Chart(pd.DataFrame({"y": [median]})).mark_rule(color="black", strokeDash=[5, 4]).encode(y="y:Q")
+        st.altair_chart(alt.layer(pts, vline, hline).properties(height=360), width="stretch")
+        st.caption(f"Dashed lines: probability threshold ({thr:.0%}) and median predicted spend (€{median:,.0f}).")
+    with right:
+        for name, (desc, color) in CLUSTERS.items():
+            part = df[df["cluster"] == name]
+            body = (f"{len(part):,} purchases ({len(part) / len(df):.0%})<br>"
+                    f"Avg. probability {part['prob_return'].mean():.0%} · avg. spend €{part['spend_if_returns'].mean():,.0f}"
+                    if len(part) else "No purchases in this view")
+            st.markdown(f'<div class="mini" style="border-left-color:{color}"><b>{name}</b><br>'
+                        f'<span>{desc}</span><br>{body}</div>', unsafe_allow_html=True)
+        st.download_button("Download this view (CSV)", df.to_csv(index=False).encode("utf-8"), "clusters.csv",
+                           "text/csv", width="stretch")
+
+    section("Final models")
+    m = st.columns(2, gap="large")
+    m[0].markdown(card("Classification", "Oblique Random Forest",
+                       f"Test: ROC AUC 0.812 · F1 0.787 · threshold {thr:.2f}"), unsafe_allow_html=True)
+    m[1].markdown(card("Regression", "XGBoost + RFE",
+                       "Test: RMSE €2,204 · MAE €1,160 · R² 0.514"), unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------- page 3: Errors
+def read_csv(path: str):
+    return pd.read_csv(path) if Path(path).exists() else None
+
+
+def reliability_chart(df: pd.DataFrame, title: str, axis_title: str, fmt, domain=None, ref=None, ref_label=""):
+    df = df.copy()
+    df["label"] = df["metric"].map(fmt)
+    base = alt.Chart(df).encode(x=alt.X("customer_type:N", sort=None, title=None, axis=alt.Axis(labelAngle=0, labelFontSize=13)))
+    bars = base.mark_bar(size=70).encode(
+        y=alt.Y("metric:Q", title=axis_title, scale=alt.Scale(domain=domain) if domain else alt.Undefined),
+        color=alt.Color("customer_type:N", scale=alt.Scale(domain=["First Purchase", "Returning Customer"],
+                                                           range=[ORANGE, DARK]), legend=None),
+        tooltip=[alt.Tooltip("customer_type:N", title="Customer type"), alt.Tooltip("n:Q", title="Purchases"),
+                 alt.Tooltip("label:N", title=axis_title)])
+    layers = [bars, base.mark_text(dy=-9, fontWeight="bold", fontSize=14).encode(y="metric:Q", text="label:N")]
+    if ref is not None:
+        layers.append(alt.Chart(pd.DataFrame({"r": [ref]})).mark_rule(color="#888", strokeDash=[5, 4]).encode(y="r:Q"))
+        layers.append(alt.Chart(pd.DataFrame({"r": [ref], "t": [ref_label]})).mark_text(
+            align="left", dx=4, dy=-6, color="#666", fontSize=11).encode(y="r:Q", text="t:N", x=alt.value(2)))
+    return alt.layer(*layers).properties(title=alt.TitleParams(title, anchor="start", fontSize=15), height=260)
+
+
+def render_errors():
+    section("Errors")
+    st.caption("Where are the models less reliable? Out-of-fold results on the development set, by customer type.")
+    cls = read_csv("results/open_ended/classification_reliability.csv")
+    reg = read_csv("results/open_ended/regression_reliability.csv")
+    if cls is None and reg is None:
+        st.info("No results yet. Run `python open_ended.py --run RUN_ID` (the id is the timestamp in "
+                "`results/run_classification_<id>.txt`), then reload this page.")
+        return
+    c1, c2 = st.columns(2, gap="large")
+    if cls is not None:
+        c1.altair_chart(reliability_chart(cls, "Classification: ROC AUC", "ROC AUC", lambda v: f"{v:.2f}",
+                                          domain=[0, 1], ref=0.5, ref_label="random guess"), width="stretch")
+        table = cls.rename(columns={"customer_type": "Customer type", "n": "Purchases", "metric": "ROC AUC",
+                                    "recall": "Recall", "FPR": "False positive rate"})
+        c1.dataframe(table.round(2), hide_index=True, width="stretch")
+        if len(cls) == 2:
+            first, ret = cls.iloc[0], cls.iloc[1]
+            c1.caption(f"{first['customer_type']}s are harder to predict (AUC {first['metric']:.2f}) than "
+                       f"{ret['customer_type'].lower()}s (AUC {ret['metric']:.2f}): there is no purchase history to learn from.")
+    if reg is not None:
+        c2.altair_chart(reliability_chart(reg, "Regression: RMSE", "RMSE (€)", lambda v: f"€{v:,.0f}"), width="stretch")
+        table = reg.rename(columns={"customer_type": "Customer type", "n": "Purchases", "metric": "RMSE (€)",
+                                    "MAE": "MAE (€)", "mean_spend": "Mean spend (€)"})
+        c2.dataframe(table.round(0), hide_index=True, width="stretch")
+        if len(reg) == 2 and "mean_spend" in reg.columns:
+            first, ret = reg.iloc[0], reg.iloc[1]
+            c2.caption(f"Typical error (RMSE) against the mean spend: {first['metric'] / first['mean_spend']:.1f}× for "
+                       f"{first['customer_type'].lower()}s, {ret['metric'] / ret['mean_spend']:.1f}× for "
+                       f"{ret['customer_type'].lower()}s.")
+
+
+# ----------------------------------------------------------------------------- page 4: Explainability
+PLOT_ORDER = ["shap_beeswarm", "shap_bar", "permutation_importance", "rankings"]
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+
+
+def plot_sort_key(path: Path):
+    stem = path.stem.lower()
+    for i, name in enumerate(PLOT_ORDER):
+        if stem.startswith(name):
+            return i, stem
+    return len(PLOT_ORDER), stem
+
+
+def show_images(paths: list, ncols: int = 2):
+    cols = st.columns(ncols)
+    for i, path in enumerate(paths):
+        cols[i % ncols].image(str(path), caption=path.stem.replace("_", " "), width="stretch")
+
+
+def render_explain(ctx: dict):
+    section("Explainability")
+    st.caption("Which features matter most across all customers, and examples of single customers "
+               "(made by main.py / src.explanation).")
+    shap_dir = Path((ctx["config"].get("explain") or {}).get("output_dir", "results/shap"))
+    if not shap_dir.exists():
+        st.info(f"No plots in {shap_dir}/ yet. Run `python main.py` with explain.enabled: true, "
+                f"or `python -m src.explanation`.")
+        return
+    tasks = [("Classification: will they return?", "classification"), ("Regression: how much will they spend?", "regression")]
+    for tab, (_, folder) in zip(st.tabs([t[0] for t in tasks]), tasks):
+        with tab:
+            task_dir = shap_dir / folder
+            global_imgs = sorted((p for p in task_dir.glob("*") if p.suffix.lower() in IMAGE_EXTENSIONS),
+                                 key=plot_sort_key) if task_dir.exists() else []
+            local_imgs = sorted(p for p in (task_dir / "local").rglob("*")
+                                if p.suffix.lower() in IMAGE_EXTENSIONS) if (task_dir / "local").exists() else []
+            if not global_imgs and not local_imgs:
+                st.info(f"No plots in {task_dir}/ yet.")
+                continue
+            show_images(global_imgs)
+            if local_imgs:
+                with st.expander(f"Individual customers ({len(local_imgs)} plots)"):
+                    show_images(local_imgs)
 
 
 # ----------------------------------------------------------------------------- app
@@ -337,229 +691,19 @@ ctx = load_everything()
 if "error" in ctx:
     st.error(ctx["error"])
     st.stop()
-cfg_data = ctx["config"]["data"]
-thr = ctx["threshold"]
 
-st.markdown('<div class="hero-title">Everything &amp; Then Some</div>'
-            '<div class="hero-sub">Will They Return, and How Much Will They Spend?</div>'
-            '<div class="hero-band">ETAI 2026/27 · Group 23</div>', unsafe_allow_html=True)
+st.markdown('<div class="hero-title">Everything &amp; Then Some</div>', unsafe_allow_html=True)
+st.markdown('<div class="hero-sub">Will They Return, and How Much Will They Spend?</div>'
+            '<div class="hero-band">Group 23 · ETAI 2026/27<br>'
+            '<span style="font-weight:400;font-size:0.8rem">Ariana Louro (20231683) · Marta Romão (20231834) · '
+            'Matheus Burani (20231600 / 20260577)</span></div>', unsafe_allow_html=True)
 
-tab_client, tab_business, tab_explain = st.tabs(["Client Interface", "Commercial Overview", "Explainability"])
-
-# ============================================================ Tab 1: Client Interface
-with tab_client:
-    section("Client Interface")
-    st.caption("Pick a customer, adjust the purchase, and get both predictions for the next 90 days.")
-    mode = st.radio("Customer type", ["Existing customer", "New customer (first purchase)"], horizontal=True)
-    if mode == "Existing customer":
-        customers = sorted(ctx["all_raw"][cfg_data["customer_column"]].dropna().unique().tolist())
-        customer = st.selectbox("Customer", customers)
-        row = customer_template(ctx, customer)
-        st.caption("The history comes from this customer's latest purchase in the data. Edit the current purchase below.")
-        key_prefix = f"old_{customer}"
-    else:
-        row = new_customer_template(ctx)
-        st.caption("A customer with no history and no record in clientes.csv.")
-        key_prefix = "new"
-
-    left, right = st.columns([1, 1], gap="large")
-    with left:
-        st.markdown("**Current purchase**")
-        date_field(row, cfg_data["date_column"], key_prefix)
-        number_fields(row, CURRENT_FIELDS, key_prefix)
-        st.caption("Other monetary values (gross, net, tax, cost) stay as in the base record.")
-        if mode == "Existing customer":
-            with st.expander("Customer history (advanced, to test what-if scenarios)"):
-                number_fields(row, HISTORY_FIELDS, key_prefix)
-    row = row.astype(object).infer_objects()
-
-    with right:
-        st.markdown("**Prediction for the next 90 days**")
-        X_row = build_features(ctx, row)
-        res = predict_features(ctx, X_row).iloc[0]
-        cutoff = spend_cutoff(score_test())
-        r1, r2, r3 = st.columns(3)
-        r1.markdown(card("Return probability", f"{res.prob_return:.1%}", f"Threshold {thr:.2f}"), unsafe_allow_html=True)
-        r2.markdown(card("Decision", "Will return" if res.returns else "Will not return",
-                         "Predicted by the classifier"), unsafe_allow_html=True)
-        r3.markdown(card("Predicted spend", f"€{res.spend_if_returns:,.0f}" if res.returns else "—",
-                         "Next 90 days" if res.returns else f"If they returned: €{res.spend_if_returns:,.0f}"),
-                    unsafe_allow_html=True)
-        st.progress(float(res.prob_return))
-        if res.returns:
-            st.caption(f"Expected spend (probability × predicted spend): €{res.expected_spend:,.0f}")
-            if res.spend_if_returns >= cutoff:
-                st.success("Key account: prioritise for retention and dedicated account management.")
-            else:
-                st.info("Maintain: normal follow-up.")
-        else:
-            st.warning("Win back: at risk of not returning. Consider an incentive.")
-
-    section("Why this prediction?")
-    if st.toggle("Explain this prediction (takes a few seconds)"):
-        with st.spinner("Computing the explanation..."):
-            phi_c, base_c, pred_c = explain_cached("classification", X_row)
-            phi_r, base_r, pred_r = explain_cached("regression", X_row)
-        e1, e2 = st.columns(2, gap="large")
-        e1.altair_chart(explanation_chart(phi_c, X_row, base_c, pred_c, "classification"), width="stretch")
-        e2.altair_chart(explanation_chart(phi_r, X_row, base_r, pred_r, "regression"), width="stretch")
-        st.caption("Shapley values (the idea behind SHAP), estimated by random permutations against 150 reference "
-                   "purchases from the training data. The bars show the 8 features with the largest effect for this purchase.")
-
-# ============================================================ Tab 2: Commercial Overview
-with tab_business:
-    scored = score_test()
-    cutoff = spend_cutoff(scored)
-    n = len(scored)
-    win = scored[scored["segment"] == SEG_WIN]
-    key = scored[scored["segment"] == SEG_KEY]
-    total_expected = scored["expected_spend"].sum()
-    top_n = max(1, int(np.ceil(0.10 * n)))
-    concentration = scored["expected_spend"].nlargest(top_n).sum() / total_expected if total_expected else 0.0
-
-    section("Key numbers")
-    k1, k2, k3 = st.columns(3)
-    k1.markdown(card("Predicted return rate", f"{scored['returns'].mean():.0%}",
-                     f"{int(scored['returns'].sum()):,} of {n:,} purchases are predicted to return"), unsafe_allow_html=True)
-    k2.markdown(card("Expected revenue, 90 days", f"€{total_expected:,.0f}",
-                     "Sum of probability × predicted spend"), unsafe_allow_html=True)
-    k3.markdown(card("Win-back potential", f"€{win['spend_if_returns'].sum():,.0f}",
-                     "What predicted non-returners would spend if we brought them back"), unsafe_allow_html=True)
-    k4, k5, k6 = st.columns(3)
-    k4.markdown(card("Purchases at risk", f"{len(win):,}",
-                     f"{len(win) / n:.0%} of purchases are predicted not to return"), unsafe_allow_html=True)
-    k5.markdown(card("Key accounts", f"{len(key):,}",
-                     f"Predicted to return and spend €{cutoff:,.0f} or more (top quarter)"), unsafe_allow_html=True)
-    k6.markdown(card("Revenue concentration", f"{concentration:.0%}",
-                     f"Share of expected revenue from the top 10% of purchases ({top_n:,})"), unsafe_allow_html=True)
-
-    section("Who is likely to come back, and what is it worth?")
-    g1, g2 = st.columns(2, gap="large")
-    with g1:
-        tmp = scored.assign(bin_start=(np.floor(scored["prob_return"] / 0.05) * 0.05).clip(upper=0.95).round(2))
-        hist = tmp.groupby(["bin_start", "returns"]).size().reset_index(name="n")
-        hist["bin_end"] = hist["bin_start"] + 0.05
-        hist["Decision"] = hist["returns"].map({1: "Predicted to return", 0: "Predicted not to return"})
-        bars = alt.Chart(hist).mark_bar().encode(
-            x=alt.X("bin_start:Q", bin="binned", title="Probability of returning within 90 days",
-                    axis=alt.Axis(format="%")),
-            x2="bin_end:Q", y=alt.Y("n:Q", title="Number of purchases"),
-            color=alt.Color("Decision:N", scale=alt.Scale(domain=["Predicted to return", "Predicted not to return"],
-                                                          range=[ORANGE, DARK]),
-                            legend=alt.Legend(orient="bottom", title=None)),
-            tooltip=[alt.Tooltip("bin_start:Q", title="From", format=".0%"), alt.Tooltip("bin_end:Q", title="To", format=".0%"),
-                     alt.Tooltip("Decision:N"), alt.Tooltip("n:Q", title="Purchases")])
-        rule = alt.Chart(pd.DataFrame({"t": [thr]})).mark_rule(color="black", strokeDash=[5, 4], size=2).encode(x="t:Q")
-        label = alt.Chart(pd.DataFrame({"t": [thr], "text": [f"Decision threshold {thr:.0%}"]})).mark_text(
-            align="left", dx=6, dy=-4, baseline="top", fontWeight="bold").encode(x="t:Q", text="text:N",
-                                                                                y=alt.value(4))
-        st.altair_chart(alt.layer(bars, rule, label).properties(
-            title=alt.TitleParams("How confident is the model that each purchase returns?", anchor="start", fontSize=16,
-                                  subtitle="Each bar counts purchases with that probability. Right of the dashed line = predicted to return.",
-                                  subtitleColor=GREY), height=320), width="stretch")
-    with g2:
-        seg = scored.groupby("segment").agg(purchases=("segment", "size"), revenue=("expected_spend", "sum")).reset_index()
-        seg["label"] = seg["purchases"].map(lambda v: f"{v:,} purchases")
-        order = [SEG_KEY, SEG_KEEP, SEG_WIN]
-        sb = alt.Chart(seg).encode(x=alt.X("segment:N", sort=order, title=None, axis=alt.Axis(labelAngle=0)))
-        bars2 = sb.mark_bar().encode(
-            y=alt.Y("revenue:Q", title="Expected revenue, next 90 days (€)"),
-            color=alt.Color("segment:N", scale=alt.Scale(domain=list(SEG_COLORS), range=list(SEG_COLORS.values())),
-                            legend=None),
-            tooltip=[alt.Tooltip("segment:N", title="Action"), alt.Tooltip("purchases:Q", title="Purchases"),
-                     alt.Tooltip("revenue:Q", title="Expected revenue (€)", format=",.0f")])
-        text2 = sb.mark_text(dy=-8, fontWeight="bold").encode(y="revenue:Q", text="label:N")
-        st.altair_chart(alt.layer(bars2, text2).properties(
-            title=alt.TitleParams("Where does the expected revenue come from?", anchor="start", fontSize=16,
-                                  subtitle="Expected revenue and number of purchases for each commercial action.",
-                                  subtitleColor=GREY), height=320), width="stretch")
-
-    ymax = float(scored["spend_if_returns"].max()) * 1.08
-    pts = alt.Chart(scored[[cfg_data["customer_column"], "prob_return", "spend_if_returns", "segment"]]).mark_circle(
-        size=55, opacity=0.65).encode(
-        x=alt.X("prob_return:Q", title="Probability of returning", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%")),
-        y=alt.Y("spend_if_returns:Q", title="Predicted spend if they return (€)", scale=alt.Scale(type="sqrt", domain=[0, ymax])),
-        color=alt.Color("segment:N", scale=alt.Scale(domain=list(SEG_COLORS), range=list(SEG_COLORS.values())),
-                        legend=alt.Legend(orient="bottom", title="Commercial action")),
-        tooltip=[alt.Tooltip(f"{cfg_data['customer_column']}:N", title="Customer"),
-                 alt.Tooltip("prob_return:Q", title="Return probability", format=".0%"),
-                 alt.Tooltip("spend_if_returns:Q", title="Spend if returns (€)", format=",.0f"),
-                 alt.Tooltip("segment:N", title="Action")])
-    vline = alt.Chart(pd.DataFrame({"x": [thr]})).mark_rule(color="black", strokeDash=[5, 4]).encode(x="x:Q")
-    hline = alt.Chart(pd.DataFrame({"y": [cutoff]})).mark_rule(color="black", strokeDash=[5, 4]).encode(y="y:Q")
-    labels = alt.Chart(pd.DataFrame({
-        "x": [0.02, min(thr + 0.02, 0.9), min(thr + 0.02, 0.9)], "y": [ymax * 0.97, ymax * 0.97, cutoff * 0.6],
-        "text": ["WIN BACK: unlikely to return", "KEY ACCOUNTS: likely to return, high spend",
-                 "MAINTAIN: likely to return, lower spend"]})).mark_text(
-        align="left", fontSize=12, fontWeight="bold", color="#444").encode(x="x:Q", y="y:Q", text="text:N")
-    st.altair_chart(alt.layer(pts, vline, hline, labels).properties(
-        title=alt.TitleParams("Action map: every purchase by return probability and predicted spend", anchor="start",
-                              fontSize=16, subtitle="Dashed lines: decision threshold (vertical) and the top-quarter spend "
-                                                    "limit (horizontal). Hover a point to see the customer.",
-                              subtitleColor=GREY), height=420), width="stretch")
-
-    section("Priority customers")
-    cust_col, date_col = cfg_data["customer_column"], cfg_data["date_column"]
-
-    def priority_view(df: pd.DataFrame) -> pd.DataFrame:
-        out = pd.DataFrame({"Customer": df[cust_col].astype(str).values})
-        if date_col in df.columns:
-            out["Date"] = pd.to_datetime(df[date_col], errors="coerce").dt.strftime("%Y-%m-%d").values
-        out["Return probability"] = df["prob_return"].values
-        out["Spend if returns"] = df["spend_if_returns"].values
-        return out
-
-    cfg_cols = {
-        "Return probability": st.column_config.ProgressColumn("Return probability", min_value=0.0, max_value=1.0,
-                                                              format="percent"),
-        "Spend if returns": st.column_config.NumberColumn("Spend if returns", format="€%.0f"),
-    }
-    p1, p2 = st.columns(2, gap="large")
-    with p1:
-        st.markdown("**Top 10 to retain: key accounts**")
-        st.caption("Predicted to return, ranked by expected spend.")
-        st.dataframe(priority_view(key.sort_values("expected_spend", ascending=False).head(10)), hide_index=True,
-                     column_config=cfg_cols)
-    with p2:
-        st.markdown("**Top 10 to win back**")
-        st.caption("Predicted not to return, ranked by how much they would spend.")
-        st.dataframe(priority_view(win.sort_values("spend_if_returns", ascending=False).head(10)), hide_index=True,
-                     column_config=cfg_cols)
-    st.download_button("Download the full action list (CSV)", scored.to_csv(index=False).encode("utf-8"),
-                       "action_list.csv", "text/csv")
-
-    section("Final models")
-    m1, m2 = st.columns(2, gap="large")
-    m1.markdown(
-        '<div class="card"><div class="card-label">Classification · Will the customer come back within 90 days?</div>'
-        '<div class="card-value">Oblique Random Forest</div><ul>'
-        f'<li>Test set: ROC AUC 0.812 · F1 0.787</li><li>Decision threshold: {thr:.2f}</li>'
-        '<li>All 50 features, tuned with nested time-series cross-validation</li></ul></div>', unsafe_allow_html=True)
-    m2.markdown(
-        '<div class="card"><div class="card-label">Regression · How much will a returning customer spend?</div>'
-        '<div class="card-value">XGBoost + RFE</div><ul>'
-        '<li>Test set: RMSE €2,204 · MAE €1,160 · R² 0.514</li><li>38 of 50 features kept by RFE</li>'
-        '<li>Trained only on customers who returned</li></ul></div>', unsafe_allow_html=True)
-    st.caption("Both predictions are coherent: the spend is reported only for purchases the classifier predicts will "
-               "return, and expected spend = probability × predicted spend. Test set = latest 15% of the labelled purchases, "
-               "used once (Notebooks/DECISIONS.md).")
-
-# ============================================================ Tab 3: Explainability (global)
-with tab_explain:
-    section("Global explanations")
-    st.caption("Which features matter most across all customers. Generated by main.py / src.explanation.")
-    shap_dir = Path((ctx["config"].get("explain") or {}).get("output_dir", "results/shap"))
-    images = (sorted(p for p in shap_dir.glob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg"})
-              if shap_dir.exists() else [])
-    if not images:
-        st.info(f"No plots in {shap_dir}/ yet. Run `python main.py` with explain.enabled: true, "
-                f"or `python -m src.explanation`.")
-    else:
-        reg_imgs = [p for p in images if "reg" in p.name.lower() or "spend" in p.name.lower()]
-        clf_imgs = [p for p in images if p not in reg_imgs]
-        for title, group in (("Classification: will they return?", clf_imgs), ("Regression: how much will they spend?", reg_imgs)):
-            if group:
-                st.markdown(f"**{title}**")
-                cols = st.columns(2)
-                for i, path in enumerate(group):
-                    cols[i % 2].image(str(path), caption=path.stem, width="stretch")
+tab1, tab2, tab3, tab4 = st.tabs(["Client Interface", "Commercial Overview", "Errors", "Explainability"])
+with tab1:
+    render_client(ctx)
+with tab2:
+    render_business(ctx)
+with tab3:
+    render_errors()
+with tab4:
+    render_explain(ctx)
