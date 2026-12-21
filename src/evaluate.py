@@ -1,11 +1,10 @@
 """
 Evaluation on the development set: purged time-series cross-validation of the whole pipeline on several
-metrics, out-of-fold predictions and reports (classification and regression), a performance-by-group check,
-a paired comparison of two models and the one-off report on the locked test set.
+metrics, out-of-fold predictions and reports (classification and regression), the decision threshold, a
+performance-by-group check and the one-off report on the locked test set.
 """
 import numpy as np
 import pandas as pd
-from scipy import stats
 from sklearn.metrics import (
     accuracy_score, average_precision_score, classification_report, confusion_matrix, f1_score, get_scorer,
     mean_absolute_error, mean_squared_error, r2_score, roc_auc_score,
@@ -16,6 +15,7 @@ from src.model import date_fit_params
 
 
 def _window(max_train_years) -> np.timedelta64:
+    """Years -> days (365.25 per year). Example: 4 -> 1461 days."""
     return np.timedelta64(int(round(float(max_train_years) * 365.25)), "D")
 
 
@@ -67,20 +67,29 @@ class PurgedTimeSeriesSplit:
         dates = pd.to_datetime(np.asarray(groups)).to_numpy()
         n = len(dates)
         sorted_dates = np.sort(dates)
+
+        # 5 splits -> 6 blocks: block 0 only trains, blocks 1-5 validate.
         block = n / (self.n_splits + 1)
         gap = np.timedelta64(self.gap_days, "D")
 
         for i in range(1, self.n_splits + 1):
+            # Validation block i, selected by date (one day is never split); the last block runs to the end.
             start = sorted_dates[int(round(block * i))]
             in_val = dates >= start
             if i < self.n_splits:
                 in_val &= dates < sorted_dates[int(round(block * (i + 1)))]
+
+            # Purge: training stops 90 days before validation, because each label looks 90 days ahead.
             train_end = start - gap
             in_train = dates <= train_end
+
+            # Optional sliding window: drop training rows older than max_train_years (off in the final setup).
             if self.max_train_years:
                 in_train &= dates > train_end - _window(self.max_train_years)
+
             train_idx = np.flatnonzero(in_train)
             val_idx = np.flatnonzero(in_val)
+
             if len(train_idx) == 0 or len(val_idx) == 0:
                 raise ValueError(
                     f"Fold {i}: {len(train_idx)} training rows and {len(val_idx)} validation rows. "
@@ -122,26 +131,26 @@ def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric:
       - oof_preds: out-of-fold prediction per row (probability or value), NaN where no fold validated the row;
       - oof_mask: True where `oof_preds` exists. Reports must use `[oof_mask]`.
     """
+    # Keep train scores (overfitting gap) and each fold's model and rows (out-of-fold predictions).
     scores = cross_validate(pipeline, X, y, cv=cv, groups=groups, scoring=scorers, return_train_score=True,
                             return_estimator=True, return_indices=True, n_jobs=n_jobs,
                             params=date_fit_params(pipeline, groups))
     n_folds = len(scores["estimator"])
+
     fold_scores = pd.DataFrame({"fold": range(1, n_folds + 1)})
     fold_scores["train"] = scores[f"train_{selection_metric}"]
     fold_scores["validation"] = scores[f"test_{selection_metric}"]
+
+    # Large positive gap = overfitting.
     fold_scores["gap"] = fold_scores["train"] - fold_scores["validation"]
     for name in scorers:
         fold_scores[name] = scores[f"test_{name}"]
 
+    # Each validated row is predicted by the model that did not train on it (used for the threshold and reports).
     oof_preds = np.full(len(X), np.nan)
     for model, val_idx in zip(scores["estimator"], scores["indices"]["test"]):
         oof_preds[val_idx] = _predict(model, X.iloc[val_idx], task)
     return fold_scores, oof_preds, ~np.isnan(oof_preds)
-
-
-def cv_test_train_ratio(cv, X, groups=None) -> float:
-    """Mean (validation rows / training rows) over the folds, the ratio `corrected_paired_test` needs."""
-    return float(np.mean([len(v) / len(t) for t, v in cv.split(X, groups=groups)]))
 
 
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
@@ -155,21 +164,6 @@ def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, t
         f"\n{selection_metric}: train-validation gap mean = {fold_scores['gap'].mean():+.3f}",
     ]
     return "\n".join(lines)
-
-
-def corrected_paired_test(scores_a, scores_b, test_train_ratio: float) -> dict:
-    """
-    Corrected paired t-test (Nadeau & Bengio, 2003) for two models scored on the same CV folds. Folds share
-    training rows, so their scores are correlated and the plain t-test is overconfident; the variance of the
-    differences is inflated by `test_train_ratio` (use `cv_test_train_ratio`; 1 / (k - 1) for k-fold).
-    Returns the mean difference (a - b), the folds where a scores higher, t and the two-sided p-value.
-    """
-    diff = np.asarray(scores_a, dtype=float) - np.asarray(scores_b, dtype=float)
-    k = len(diff)
-    se = np.sqrt((1 / k + test_train_ratio) * diff.var(ddof=1))
-    t = float(diff.mean() / se) if se > 0 else 0.0
-    return {"mean_diff": float(diff.mean()), "wins": f"{int((diff > 0).sum())}/{k}", "t": t,
-            "p_value": float(2 * stats.t.sf(abs(t), df=k - 1))}
 
 
 def oof_classification_report(y_true, oof_proba, threshold: float = 0.5,
@@ -189,7 +183,9 @@ THRESHOLD_GRID = np.round(np.arange(0.05, 0.96, 0.01), 2)      # candidate decis
 def best_f1_threshold(y_true, proba, grid=THRESHOLD_GRID) -> float:
     """The threshold of `grid` with the highest F1. Example: probabilities of a weak model -> often 0.30-0.45."""
     y_true, proba = np.asarray(y_true), np.asarray(proba)
+    # F1 at every threshold of the grid (0.05 ... 0.95).
     scores = [f1_score(y_true, (proba >= t).astype(int), zero_division=0) for t in grid]
+    # Ties go to the lowest threshold.
     return float(grid[int(np.argmax(scores))])
 
 
@@ -213,6 +209,7 @@ def honest_threshold_f1(y_true, proba, fold_ids) -> float:
     best = dict(zip(folds, fold_thresholds(y_true, proba, fold_ids)))
     pred = np.zeros(len(y_true), dtype=int)
     for f in folds:
+        # Fold f uses the median threshold of the OTHER folds.
         others = np.median([best[g] for g in folds if g != f])
         rows = fold_ids == f
         pred[rows] = (proba[rows] >= others).astype(int)
@@ -252,6 +249,7 @@ def threshold_report(y_true, proba, threshold: float, fold_ids=None) -> str:
 
 
 def _regression_metrics(y_true, y_pred) -> dict:
+    """RMSE, MAE, R2 and bias (mean of prediction - truth; > 0 = over-predicts). R2 needs at least two rows."""
     y_true, y_pred = np.asarray(y_true, float), np.asarray(y_pred, float)
     return {"RMSE": float(np.sqrt(mean_squared_error(y_true, y_pred))),
             "MAE": float(mean_absolute_error(y_true, y_pred)),
@@ -263,6 +261,7 @@ def oof_regression_report(y_true, oof_pred, title: str = "Out-of-fold prediction
     """RMSE, MAE, R2 and mean bias of the out-of-fold spend predictions (EUR), plus RMSE on the log1p scale."""
     y_true, oof_pred = np.asarray(y_true, float), np.asarray(oof_pred, float)
     m = _regression_metrics(y_true, oof_pred)
+    # RMSE on the log1p scale measures relative errors (negatives clipped to 0).
     rmsle = float(np.sqrt(mean_squared_error(np.log1p(np.clip(y_true, 0, None)), np.log1p(np.clip(oof_pred, 0, None)))))
     return "\n".join([
         title,
@@ -278,19 +277,26 @@ def fairness_report(y_true, oof_pred, X: pd.DataFrame, group_col: str = "is_firs
     new vs returning customers). Classification: size, base rate, AUC, recall and false positive rate.
     Regression: size, mean spend, RMSE, MAE, R2 and bias. Rows with an unknown group are "unknown".
     """
+    # The overall score can hide a weak group, so its showed the performance by group
     df = pd.DataFrame({"group": X[group_col].astype(object).fillna("unknown").values,
                        "y": np.asarray(y_true), "pred": np.asarray(oof_pred)})
     lines = [f"Performance by {group_col} (development set, out-of-fold)", ""]
+
     for group, g in df.groupby("group"):
         if task == "classification":
             label = (g["pred"] >= threshold).astype(int)
             pos, neg = g[g["y"] == 1], g[g["y"] == 0]
+            # AUC needs both classes in the group (0.5 = guessing).
             auc = roc_auc_score(g["y"], g["pred"]) if g["y"].nunique() == 2 else float("nan")
+
+            # Recall: returners found. FPR: non-returners wrongly predicted to return (both depend on the threshold).
             recall = (label[g["y"] == 1] == 1).mean() if len(pos) else float("nan")
             fpr = (label[g["y"] == 0] == 1).mean() if len(neg) else float("nan")
+
             lines.append(f"  {str(group):<10s} n={len(g):<6d} base rate={g['y'].mean():.2f}  AUC={auc:.3f}  "
                          f"recall={recall:.2f}  FPR={fpr:.2f}")
         else:
+            # bias < 0 = under-predicts the group's spend.
             m = _regression_metrics(g["y"], g["pred"])
             lines.append(f"  {str(group):<10s} n={len(g):<6d} mean spend={g['y'].mean():.1f}  RMSE={m['RMSE']:.1f}  "
                          f"MAE={m['MAE']:.1f}  R2={m['R2']:.3f}  bias={m['bias']:+.1f}")
@@ -302,9 +308,10 @@ def holdout_report(task: str, pipeline, X, y, threshold: float = 0.5, title: str
     The one-off assessment of a FITTED pipeline on the locked test set. For regression pass only the customers
     who actually returned (the rows `regression_mask` keeps), as the brief grades it.
     """
+    # Run once at the end: the locked rows were never used to fit, tune or choose.
     if task == "classification":
-        proba = pipeline.predict_proba(X)[:, 1]
-        pred = (proba >= threshold).astype(int)
+        proba = pipeline.predict_proba(X)[:, 1]         # probability of returning
+        pred = (proba >= threshold).astype(int)         # threshold chosen on the development set
         head = (f"{title} ({len(y)} rows, threshold {threshold}): ROC AUC = {roc_auc_score(y, proba):.3f}  "
                 f"average precision = {average_precision_score(y, proba):.3f}  F1 = {f1_score(y, pred):.3f}  "
                 f"accuracy = {accuracy_score(y, pred):.3f}")

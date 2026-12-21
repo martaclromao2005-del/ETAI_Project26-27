@@ -34,7 +34,8 @@ from src.data import load_data
 from src.evaluate import (build_cv_splitter, build_scorers, cross_validate_pipeline, cv_report, fairness_report,
                           holdout_report, oof_classification_report, oof_regression_report, recent_rows, train_window,
                           best_f1_threshold, fold_thresholds, threshold_report)
-from src.model import build_pipeline, build_selector, date_fit_params, enabled_for, selection_label, selection_method
+from src.model import (build_pipeline, build_selector, date_fit_params, enabled_for, selection_label,
+                       selection_method, value_for)
 from src.preprocessing import (check_feature_columns, task_preprocessing, prepare_dataset, regression_mask, split_features_target,
                                split_trainval_test)
 from src.results import save_run, save_scores, save_submission
@@ -159,7 +160,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     study = None
     if tuning_enabled:
         search_space = get_search_space(config, task)
-        n_trials, tuning_seed = tuning_config["n_trials"], tuning_config["random_state"]
+        n_trials, tuning_seed = value_for(tuning_config["n_trials"], task), tuning_config["random_state"]
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         inner_cv = build_cv_splitter({"type": cv_config.get("type", "time_series"), "n_splits": tuning_config["n_splits"],
                                       "gap_days": tuning_config.get("gap_days", cv_config.get("gap_days", 90)),
@@ -247,7 +248,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     same = runs[(runs["task"] == task) & (runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
     same = same.assign(recency_weights=same["recency_weights"].fillna("off"),      # runs from before these options
                        train_window=same["train_window"].fillna("all"),
-                       imputer=same["imputer"].fillna("?"),                       # not recorded before 20 Dec
+                       imputer=same["imputer"].fillna("?"),                       # not recorded in the earliest runs
                        outliers=same["outliers"].fillna("?"),
                        features=same["features"].map(features_text))
     # Classification also shows the out-of-fold F1 (Kaggle metric), its all-ones floor and the threshold used
