@@ -102,8 +102,7 @@ def main():
         will_return = p >= threshold
         print(f"Probability of a repeat purchase within 90 days: {p:.1%}  (decision threshold {threshold:.2f})")
         print(f"Decision: {'WILL buy again' if will_return else 'will NOT buy again'}")
-        print(f"Expected spend in the next 90 days: {p * s:,.2f} EUR  (if the customer returns: {s:,.2f} EUR)")
-
+        print(f"Expected spend in the next 90 days if the customer returns: {s:,.2f} EUR")
 
 if __name__ == "__main__":
     main()

@@ -43,11 +43,11 @@ SEGMENTS_CSV = "results/open_ended/customer_segments.csv"
 # ----------------------------------------------------------------------------- style
 ORANGE, DARK, GREY = "#FF7518", "#2B2B2B", "#6B6B6B"
 HV, GP, AR, LP = "High Value", "Growth Potential", "At Risk", "Low Priority"      # clusters of open_ended.py
-CLUSTERS = {
-    HV: ("Likely to return, high spend", ORANGE),
-    GP: ("Likely to return, lower spend", "#FFB070"),
-    AR: ("Unlikely to return, high spend", DARK),
-    LP: ("Unlikely to return, lower spend", "#B5B5B5"),
+CLUSTERS = {                                     # description, colour, suggested commercial action (DECISIONS.md, 11.1)
+    HV: ("Likely to return, high spend", ORANGE, "Personalized retention"),
+    GP: ("Likely to return, lower spend", "#FFB070", "Cross-selling and upselling"),
+    AR: ("Unlikely to return, high spend", DARK, "Reactivation campaigns"),
+    LP: ("Unlikely to return, lower spend", "#B5B5B5", "Automated campaigns"),
 }
 CLUSTER_SCALE = alt.Scale(domain=list(CLUSTERS), range=[v[1] for v in CLUSTERS.values()])
 
@@ -70,6 +70,8 @@ st.markdown(f"""
 .card-note {{ font-size: 0.78rem; color: {GREY}; }}
 .mini {{ background: #FAFAFA; border: 1px solid #EEE; border-left: 5px solid #CCC; border-radius: 8px;
         padding: 6px 12px; margin-bottom: 8px; font-size: 0.85rem; line-height: 1.35; }}
+.chip {{ display: inline-block; background: #FFF1E6; color: #C2540A; border: 1px solid #FFD2B0;
+         border-radius: 999px; padding: 2px 12px; margin: 2px 6px 2px 0; font-size: 0.85rem; font-weight: 600; }}
 .mini span {{ color: {GREY}; font-size: 0.78rem; }}
 button[data-baseweb="tab"] {{ font-weight: 700; }}
 </style>
@@ -149,21 +151,47 @@ def fmt_date(path: Path) -> str:
 
 
 # ----------------------------------------------------------------------------- loading and predicting
+def model_signature(models_dir: Path) -> tuple:
+    """Last change of each saved model file, to notice when the models are replaced."""
+    paths = (models_dir / n for n in ("classifier.joblib", "regressor.joblib", "threshold.json"))
+    return tuple(p.stat().st_mtime if p.exists() else None for p in paths)
+
+
+def model_name(pipe) -> str:
+    """Readable name of the final model inside a saved pipeline, e.g. 'XGBoost + RFE'."""
+    model = pipe[-1] if hasattr(pipe, "steps") else pipe
+    inner = getattr(model, "regressor", None) or getattr(model, "estimator", None)     # wrapped models
+    if inner is not None and not isinstance(inner, str):
+        model = inner
+    name = re.sub(r"(Classifier|Regressor|Regression)$", "", type(model).__name__) or type(model).__name__
+    if type(model).__name__ == "LogisticRegression":
+        name = "LogisticRegression"
+    name = name.replace("XGB", "XGBoost").replace("LGBM", "LightGBM")
+    if name not in ("XGBoost", "LightGBM", "CatBoost"):
+        name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+    steps = getattr(pipe, "named_steps", {})
+    if type(steps.get("select")).__name__ in ("RFE", "RFECV"):
+        name += " + " + type(steps["select"]).__name__
+    return name
+
+
 @st.cache_resource(show_spinner="Loading models and data...")
 def load_everything():
     with open("config.yaml", "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
     models_dir = Path((config.get("output") or {}).get("models_dir", "models"))
+    signature = model_signature(models_dir)
     clf_path, reg_path, thr_path = (models_dir / n for n in ("classifier.joblib", "regressor.joblib", "threshold.json"))
     missing = [p.name for p in (clf_path, reg_path, thr_path) if not p.exists()]
     if missing:
-        return {"error": f"Missing in {models_dir}/: {', '.join(missing)}. Run `python main.py` first."}
+        return {"signature": signature, "models_dir": models_dir,
+                "error": f"Missing in {models_dir}/: {', '.join(missing)}. Run `python main.py` first."}
     with open(thr_path) as f:
         threshold = float(json.load(f)["threshold"])
     d = config["data"]
     df_train, df_test, clients = load_data(d["train_path"], d["test_path"], d["clients_path"])
     return {
-        "config": config, "clf": joblib.load(clf_path), "reg": joblib.load(reg_path), "threshold": threshold,
+        "signature": signature, "config": config, "clf": joblib.load(clf_path), "reg": joblib.load(reg_path), "threshold": threshold,
         "df_train": df_train, "df_test": df_test, "clients": clients, "models_dir": models_dir,
         "all_raw": pd.concat([df_train, df_test], ignore_index=True),
     }
@@ -581,6 +609,9 @@ def render_client(ctx: dict):
                        "Next 90 days" if res.returns else "If they returned (not expected to)"),
                   unsafe_allow_html=True)
 
+    if "is_first_purchase" in X_row.columns and pd.to_numeric(X_row["is_first_purchase"], errors="coerce").iloc[0] == 1:
+        st.caption("First purchase: there is no history to learn from, so the return probability is much less "
+                   "reliable (see the Errors page).")
     with st.spinner("Explaining this prediction..."):
         phi_c, z_c, base_c, _ = explain_cached("classification", X_row)
         phi_r, z_r, base_r, _ = explain_cached("regression", X_row)
@@ -670,24 +701,24 @@ def render_business(ctx: dict):
         vline = alt.Chart(pd.DataFrame({"x": [thr]})).mark_rule(color="black", strokeDash=[5, 4]).encode(x="x:Q")
         hline = alt.Chart(pd.DataFrame({"y": [median]})).mark_rule(color="black", strokeDash=[5, 4]).encode(y="y:Q")
         st.altair_chart(alt.layer(pts, vline, hline).properties(height=360), width="stretch")
-        st.caption(f"Dashed lines: probability threshold ({thr:.0%}) and median predicted spend (€{median:,.0f}).")
+        st.caption(f"Dashed lines: probability threshold ({thr:.0%}) and this batch's median predicted spend "
+                   f"(€{median:,.0f}). Each point is a purchase, not a unique customer.")
     with right:
-        for name, (desc, color) in CLUSTERS.items():
+        for name, (desc, color, action) in CLUSTERS.items():
             part = df[df["cluster"] == name]
             body = (f"{len(part):,} purchases ({len(part) / len(df):.0%})<br>"
                     f"Avg. probability {part['prob_return'].mean():.0%} · avg. spend €{part['spend_if_returns'].mean():,.0f}"
                     if len(part) else "No purchases in this view")
             st.markdown(f'<div class="mini" style="border-left-color:{color}"><b>{name}</b><br>'
-                        f'<span>{desc}</span><br>{body}</div>', unsafe_allow_html=True)
-        st.download_button("Download this view (CSV)", df.to_csv(index=False).encode("utf-8"), "clusters.csv",
-                           "text/csv", width="stretch")
+                        f'<span>{desc}</span><br>{body}<br><span>Action: <b>{action}</b></span></div>',
+                        unsafe_allow_html=True)
 
     section("Final models")
     m = st.columns(2, gap="large")
-    m[0].markdown(card("Classification", "Oblique Random Forest",
-                       f"Test: ROC AUC 0.812 · F1 0.787 · threshold {thr:.2f}"), unsafe_allow_html=True)
-    m[1].markdown(card("Regression", "XGBoost + RFE",
-                       "Test: RMSE €2,204 · MAE €1,160 · R² 0.514"), unsafe_allow_html=True)
+    m[0].markdown(card("Classification", model_name(ctx["clf"]), f"Decision threshold {thr:.2f}"),
+                  unsafe_allow_html=True)
+    m[1].markdown(card("Regression", model_name(ctx["reg"]), "Predicted spend, next 90 days"),
+                  unsafe_allow_html=True)
 
 
 # ----------------------------------------------------------------------------- page 3: Errors
@@ -698,7 +729,8 @@ def read_csv(path: str):
 def reliability_chart(df: pd.DataFrame, title: str, axis_title: str, fmt, domain=None, ref=None, ref_label=""):
     df = df.copy()
     df["label"] = df["metric"].map(fmt)
-    base = alt.Chart(df).encode(x=alt.X("customer_type:N", sort=None, title=None, axis=alt.Axis(labelAngle=0, labelFontSize=13)))
+    base = alt.Chart(df).encode(x=alt.X("customer_type:N", sort=None, title=None, axis=alt.Axis(labelAngle=0, labelFontSize=13, labelLimit=400,
+                                                                        labelExpr="replace(datum.value, ' Customer', '')")))
     bars = base.mark_bar(size=70).encode(
         y=alt.Y("metric:Q", title=axis_title, scale=alt.Scale(domain=domain) if domain else alt.Undefined),
         color=alt.Color("customer_type:N", scale=alt.Scale(domain=["First Purchase", "Returning Customer"],
@@ -707,10 +739,11 @@ def reliability_chart(df: pd.DataFrame, title: str, axis_title: str, fmt, domain
                  alt.Tooltip("label:N", title=axis_title)])
     layers = [bars, base.mark_text(dy=-9, fontWeight="bold", fontSize=14).encode(y="metric:Q", text="label:N")]
     if ref is not None:
-        layers.append(alt.Chart(pd.DataFrame({"r": [ref]})).mark_rule(color="#888", strokeDash=[5, 4]).encode(y="r:Q"))
-        layers.append(alt.Chart(pd.DataFrame({"r": [ref], "t": [ref_label]})).mark_text(
-            align="left", dx=4, dy=-6, color="#666", fontSize=11).encode(y="r:Q", text="t:N", x=alt.value(2)))
-    return alt.layer(*layers).properties(title=alt.TitleParams(title, anchor="start", fontSize=15), height=260)
+        layers.append(alt.Chart(pd.DataFrame({"r": [ref]})).mark_rule(color="#777", strokeWidth=2, strokeDash=[6, 4]).encode(y="r:Q"))
+    sub = f"Dashed line = {ref_label} ({ref:g})" if ref is not None and ref_label else ""
+    return alt.layer(*layers).properties(
+        title=alt.TitleParams(title, subtitle=sub, anchor="start", fontSize=15, subtitleFontSize=12,
+                              subtitleColor="#444"), height=260)
 
 
 def render_errors():
@@ -729,20 +762,29 @@ def render_errors():
         table = cls.rename(columns={"customer_type": "Customer type", "n": "Purchases", "metric": "ROC AUC",
                                     "recall": "Recall", "FPR": "False positive rate"})
         c1.dataframe(table.round(2), hide_index=True, width="stretch")
-        if len(cls) == 2:
-            first, ret = cls.iloc[0], cls.iloc[1]
-            c1.caption(f"{first['customer_type']}s are harder to predict (AUC {first['metric']:.2f}) than "
-                       f"{ret['customer_type'].lower()}s (AUC {ret['metric']:.2f}): there is no purchase history to learn from.")
+        fp, rc = (cls[cls["customer_type"] == name] for name in ("First Purchase", "Returning Customer"))
+        if len(fp) and len(rc):
+            fp, rc = fp.iloc[0], rc.iloc[0]
+            text = (f"First purchases are much harder to predict (AUC {fp['metric']:.2f} vs {rc['metric']:.2f}): "
+                    "there is no purchase history to learn from.")
+            if "recall" in cls.columns:
+                text += (f" At the chosen threshold the model finds {rc['recall']:.0%} of the repeat purchases of "
+                         f"returning customers, but only {fp['recall']:.0%} for first purchases.")
+            c1.caption(text)
     if reg is not None:
         c2.altair_chart(reliability_chart(reg, "Regression: RMSE", "RMSE (€)", lambda v: f"€{v:,.0f}"), width="stretch")
         table = reg.rename(columns={"customer_type": "Customer type", "n": "Purchases", "metric": "RMSE (€)",
                                     "MAE": "MAE (€)", "mean_spend": "Mean spend (€)"})
         c2.dataframe(table.round(0), hide_index=True, width="stretch")
-        if len(reg) == 2 and "mean_spend" in reg.columns:
-            first, ret = reg.iloc[0], reg.iloc[1]
-            c2.caption(f"Typical error (RMSE) against the mean spend: {first['metric'] / first['mean_spend']:.1f}× for "
-                       f"{first['customer_type'].lower()}s, {ret['metric'] / ret['mean_spend']:.1f}× for "
-                       f"{ret['customer_type'].lower()}s.")
+        fp, rc = (reg[reg["customer_type"] == name] for name in ("First Purchase", "Returning Customer"))
+        if len(fp) and len(rc) and {"MAE", "mean_spend"} <= set(reg.columns):
+            fp, rc = fp.iloc[0], rc.iloc[0]
+            text = (f"Lower errors for first purchases only reflect lower spending: the typical error (MAE) is "
+                    f"{fp['MAE'] / fp['mean_spend']:.0%} of the mean spend, against {rc['MAE'] / rc['mean_spend']:.0%} "
+                    "for returning customers.")
+            if fp["n"] < 150:
+                text += f" Only {int(fp['n'])} first purchases, so this estimate is less stable."
+            c2.caption(text)
 
 
 # ----------------------------------------------------------------------------- page 4: Explainability
@@ -766,16 +808,23 @@ def show_images(paths: list, ncols: int = 2):
 
 def render_explain(ctx: dict):
     section("Explainability")
-    st.caption("Plots made by src.explanation (run by main.py or `python -m src.explanation`): which features matter "
-               "most across all customers, and examples of single customers.")
+    st.caption("Which features matter most across all customers, and examples of single customers.")
     shap_dir = Path((ctx["config"].get("explain") or {}).get("output_dir", "results/shap"))
     if not shap_dir.exists():
         st.info(f"No plots in {shap_dir}/ yet. Run `python -m src.explanation`.")
         return
-    tasks = [("Classification: will they return?", "classification", "classifier.joblib"),
-             ("Regression: how much will they spend?", "regression", "regressor.joblib")]
-    for tab, (_, folder, model_file) in zip(st.tabs([t[0] for t in tasks]), tasks):
+    tasks = [("Classification: will they return?", "classification", "classifier.joblib",
+              ("Purchase frequency and history drive repeat purchases. Top features:",
+               ["purchase rate", "purchases in the last 365 days", "purchase frequency"])),
+             ("Regression: how much will they spend?", "regression", "regressor.joblib",
+              ("Past spending drives future spend. Top features:",
+               ["spend per year", "spend in the last 365 days", "month of purchase"]))]
+    st.caption("Correlated history features share their effect, so read single bars with care.")
+    for tab, (_, folder, model_file, takeaway) in zip(st.tabs([t[0] for t in tasks]), tasks):
         with tab:
+            text, chips = takeaway
+            st.markdown(f"**Takeaway:** {text}<br>" + "".join(f'<span class="chip">{c}</span>' for c in chips),
+                        unsafe_allow_html=True)
             task_dir = shap_dir / folder
             global_imgs = sorted((p for p in task_dir.glob("*") if p.suffix.lower() in IMAGE_EXTENSIONS),
                                  key=plot_sort_key) if task_dir.exists() else []
@@ -789,7 +838,10 @@ def render_explain(ctx: dict):
             if older_than(newest, ctx["models_dir"] / model_file):
                 st.warning("These plots are older than the saved model, so they may describe an earlier model. "
                            "Run `python -m src.explanation` to refresh them.")
-            show_images(global_imgs)
+            show_images(global_imgs[:2])
+            if len(global_imgs) > 2:
+                with st.expander("More global plots"):
+                    show_images(global_imgs[2:])
             if local_imgs:
                 with st.expander(f"Individual customers ({len(local_imgs)} plots)"):
                     show_images(local_imgs)
@@ -797,6 +849,10 @@ def render_explain(ctx: dict):
 
 # ----------------------------------------------------------------------------- app
 ctx = load_everything()
+if ctx["signature"] != model_signature(ctx["models_dir"]):     # models were retrained: load them again
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    ctx = load_everything()
 if "error" in ctx:
     st.error(ctx["error"])
     st.stop()

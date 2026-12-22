@@ -293,8 +293,8 @@ feature_selection:
 
 tuning:
   enabled:                                          # per task (or one true/false for both)
-    classification: true                           # model settings and the selection step's k are tuned together
-    regression: true
+    classification: false                          # model settings and the selection step's k are tuned together
+    regression: false
   n_trials:                                         # per task (or one number for both)
     classification: 100                             # the wider CatBoost space needs more trials
     regression: 50                                  # 30 -> 50: the narrower ranges below are covered much better
