@@ -6,7 +6,7 @@ What we decided at each step, the alternatives we tested and the evidence. Numbe
 (`results/grid_20261220.csv` and `results/grid_20261221.csv`) and the notebooks in `Notebooks/` (`EDA.ipynb`,
 `Feature_Engineering.ipynb`, `feature_selection.ipynb`, `feature_selection_auto.ipynb`). Every setting named here lives in `config.yaml`.
 
-The final results refer to run `20261221_151544`, using CatBoost for classification and XGBoost with RFE for regression.
+The final models are CatBoost for classification and XGBoost with RFE for regression. Model selection was based on the nested cross-validation results from run `20261221_151544`, with tuning enabled. The final execution, `20261222_115412`, uses the selected hyperparameters with tuning disabled. The two evaluations are distinguished throughout this document.
 
 ---
 
@@ -86,7 +86,7 @@ again on the training part of every fold and never sees validation rows.
 | Numeric gaps | Median | Simple and robust | Compared with mean, KNN, iterative and random-forest imputation (earlier feature set): none better in ≥ 4/5 folds for CatBoost or HGB |
 | Spend columns' gaps | KNN imputation, 5 neighbours (`knn_features`) | A missing spend is filled from customers with similar purchase history | Chosen from the EDA |
 | Column with no value in a fold | Filled with 0 (`keep_empty_features`) | In the earliest tuning fold `overdue_ratio` is empty; every fold keeps the same columns | Scores unchanged |
-| Categorical gaps | Own category "missing" | Missingness is informative | — |
+| Categorical gaps | Own category "missing" | Missingness is informative | - |
 | Categories | Target encoding with 5 internal folds | High cardinality (`transport_method` about 80 levels); one-hot would add dozens of sparse columns. Internal folds stop a row from seeing its own label | Compared with one-hot, ordinal and count encoding (earlier feature set): target was best for CatBoost |
 
 The comparisons of these steps were run on an earlier feature set, with CatBoost / HGB and the
@@ -133,7 +133,7 @@ Both tasks start from the same **47 candidate features** (every raw and
 engineered column known at purchase time, `preprocessing` in `config.yaml`) plus the 3 missingness flags. A
 selection step **inside the pipeline** can then choose the columns; it is switched on only where it passes the rule
 below (regression, not classification). Because it is a pipeline step, it is fitted again on the training rows of
-every fold and never sees the validation rows; its size (`k`) is tuned together with the model.
+every fold and never sees the validation rows; its size (`k`) is tuned together with the model during the tuning experiments.
 
 The five methods of the course are implemented (`feature_selection.method`, `build_selector` in `src/model.py`):
 
@@ -149,7 +149,7 @@ The five methods of the course are implemented (`feature_selection.method`, `bui
 method tuned (nested CV, `k` from 5 to 40), on the original final-model candidates and the two closest models of each task
 (`results/grid_20261220.csv`). "Folds better" compares with the same model and all 50 transformed columns, no selection.
 
-**Classification — original comparison (ROC AUC, nested CV):**
+**Classification - original comparison (ROC AUC, nested CV):**
 
 | Method | CatBoost | Columns kept | Oblique RF | Random Forest |
 |---|---|---|---|---|
@@ -190,12 +190,14 @@ random forest + `rfe`, 2,011, does not: 3 of 5 folds, see section 5). RFE
 keeps 38 of 50 columns and drops all 5 categorical columns, `prior_purchase_count`, `purchase_count_30d`,
 `purchase_dayofweek`, `margin_rate`, `current_vs_prior_mean`, `global_discount` and one missingness flag.
 
+In the final execution with tuning disabled, `feature_selection.k: 38` is used directly, corresponding to the value selected by Optuna on all development rows.
+
 ---
 
 ## 3. How we assess models
 
 **Locked test set.** The latest 15% of the labelled rows (by date) are set aside and used once, at the end of
-each run. They are never used to fit, tune or choose anything. Rows less than 90 days before that period are
+each run. They are never used to fit, tune or choose anything within each run. Rows less than 90 days before that period are
 removed, because their 90-day answer window would overlap it.
 Result: 5,312 development rows and 988 locked rows for classification; 2,799 and 506 for regression.
 15% keeps about 1,000 rows (500 returners) to measure on, while leaving most of the history for development.
@@ -223,6 +225,8 @@ folds, models, tuning, feature selection), so a run with the same data and setti
 Confirmed: re-running an earlier configuration after the code clean-up gave the same fold scores to 10 decimal
 places.
 
+The final execution uses fixed hyperparameters selected previously with Optuna. The nested-CV estimates remain the reference for comparing the model-selection procedures; fixed-parameter CV results are reported separately because those settings were chosen using the same development data.
+
 ---
 
 ## 4. Classification: will the customer return within 90 days?
@@ -232,14 +236,13 @@ places.
 - **ROC AUC** is used to choose models and settings. It measures how well the model ranks returners above
   non-returners and does not depend on the threshold, so it is stable across folds.
 - **F1** is reported because Kaggle scores it, together with average precision and accuracy.
-- **Decision threshold: 0.49**, chosen automatically (`threshold: auto`). The F1-best thresholds across the five
-  outer folds were 0.49, 0.51, 0.38, 0.53 and 0.48. Their median is 0.49, also matching the pooled optimum.
-  - F1 out-of-fold: 0.749 at 0.50, **0.753 at 0.49**.
-  - Honest F1, with each fold's threshold chosen on the other folds: **0.749**.
-  - Locked test: 0.771 at 0.50, **0.773 at 0.49**.
-  - About 55.2% of the out-of-fold observations are positive; the selected threshold predicts 59.6% as positive.
-- Tuning is on in the final run, so the threshold is chosen again with the settings on the nested-CV
-  out-of-fold predictions.
+- **Decision threshold: 0.47 in the final execution**, chosen automatically (`threshold: auto`). The F1-best thresholds across the five
+  outer folds were 0.47, 0.42, 0.33, 0.54 and 0.48. Their median is 0.47.
+  - F1 out-of-fold: 0.750 at 0.50, **0.753 at 0.47**.
+  - Honest F1, with each fold's threshold selected on the other folds: **0.751**.
+  - Locked test: 0.772 at 0.50, **0.779 at 0.47**.
+  - The earlier nested-CV run, with tuning enabled, selected a threshold of 0.49 and obtained locked-test F1 0.773.
+- The threshold is recomputed whenever the pipeline runs with `threshold: auto`. With tuning disabled, it is calculated from out-of-fold predictions using the fixed final CatBoost hyperparameters.
 
 ### Models compared
 
@@ -269,7 +272,7 @@ hyperparameter search space and 100 Optuna trials, as described below.
 | *Floors* | | | | *0.500* | *0.711 (all predicted to return)* | | | | *0.500 / 0.746* | |
 
 *The same model scored with the fixed settings used in the corresponding experiment (no tuning inside the folds).
-Those settings were tuned earlier on the same folds, so this column is optimistic; the nested score is the
+Those settings were tuned earlier on the same folds, so this column may be optimistic; the nested score is the
 preferred estimate.
 
 - **Selection helps only the decision tree** in the original comparison (0.742 → 0.753, 4 of 5 folds), which
@@ -281,7 +284,7 @@ preferred estimate.
   each fold does not reuse the outer validation rows.
 - Naive Bayes needs a threshold of 0.05: its probabilities are pushed towards 0 and 1, so they are not
   reliable as calibrated probabilities.
-- The locked test was used only to confirm the choice, never to make it (XGBoost had the highest locked F1,
+- The locked test was not used as the model-selection criterion (XGBoost had the highest locked F1,
   0.796, in the original comparison, but a lower CV score).
 
 ### Expanded CatBoost search
@@ -304,7 +307,7 @@ according to the final configuration notes.
 Although the gain is small relative to fold-to-fold variation, CatBoost now has the highest documented
 mean nested-CV ROC AUC and was therefore selected as the final classification model.
 
-The final run achieved:
+The nested-CV run `20261221_151544` achieved:
 
 - **Nested-CV ROC AUC:** 0.789 ± 0.025.
 - **Nested-CV average precision:** 0.839 ± 0.022.
@@ -314,11 +317,13 @@ The final run achieved:
 - **Locked-test ROC AUC:** 0.815.
 - **Locked-test F1:** 0.773.
 
+With the selected hyperparameters fixed and tuning disabled, run `20261222_115412` achieved ROC AUC 0.791 ± 0.027 in CV, locked-test ROC AUC 0.814 and locked-test F1 0.779 at threshold 0.47. These fixed-setting CV results are not used to replace the nested-CV estimate for model selection.
+
 ### Tuning
 
-Optuna, 50 trials for the original model comparison and regression, and **100 trials for the final CatBoost
+Optuna was used with 50 trials for the original model comparison and regression, and **100 trials for the final CatBoost
 classification model**, scored on 3 inner time-ordered folds. It runs inside each outer fold (nested CV), so the
-reported score is never measured on rows that chose the settings.
+reported nested score is not measured on rows used to choose the fold's settings.
 
 Search ranges were narrowed after an initial round with wide ranges: many models preferred small,
 regularised settings, while larger trees tended to overfit. For example, random forest regression with
@@ -344,11 +349,9 @@ The selected CatBoost configuration stored in `config.yaml` is:
 - `random_strength`: 12.16
 - `random_seed`: 42
 
-Tuning stays on in the final run for both tasks; for regression, the size of the feature-selection step
-(`k`, 38 columns in the selected configuration) is tuned together with the model.
+During the tuning experiments, the size of the regression feature-selection step (`k`) was tuned together with the model, with the selected configuration retaining 38 features.
 
-The settings selected by tuning on all development rows are also written into `config.yaml`
-(`model.<task>.params`). Every random step is seeded, and a new full run repeats the search procedure.
+**Tuning is disabled in the final `config.yaml` for both tasks.** The final execution uses the selected hyperparameters and `k = 38` directly, avoiding the need to repeat Optuna when the project is run. The nested-CV results remain the reference for model selection.
 
 ---
 
@@ -370,7 +373,7 @@ The settings selected by tuning on all development rows are also written into `c
 
 ### Models compared
 
-All 10 algorithms were run on the same setup as the final model: the 47 candidates plus the 3
+All 10 algorithms were originally run on the same setup as the selected model: the 47 candidates plus the 3
 missingness flags, the same 5 folds, tuning on (nested CV, 50 trials). Each model was run without selection and
 with `rfe` (`k` tuned 5–40); the other four selection methods were tested on the three closest models (section
 2). The rule of section 2 is applied to each model, and the models are ranked by the RMSE of their chosen setup.
@@ -378,7 +381,7 @@ EUR, CV on the 2,799 development returners; lower RMSE and MAE are better. All r
 `results/grid_20261221.csv`; reports: `results/run_regression_<run>.txt`.
 
 | Model | No Selection | + `rfe` (folds better) | Chosen Setup | RMSE (nested CV, mean ± std) | MAE | R² | Train–Val Gap (RMSE) | RMSE, Fixed Settings* | Locked Test RMSE / MAE / R² | Run |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|
 | **XGBoost** | 2,097 | **2,014 (4/5)** | `rfe`, k 38 | **2,014 ± 228** | 1,289 | **0.324** | +574 | 2,018 | 2,204 / 1,160 / 0.514 | 20261220_060056 |
 | Gradient Boosting | 2,085 | 2,035 (3/5) | `vote`, 2,028 (4/5) | 2,028 ± 277 | 1,285 | 0.316 | +603 | 2,046 | 2,204 / 1,140 / 0.514 | 20261220_051340 |
 | Random Forest | 2,048 | 2,011 (3/5) | No selection | 2,048 ± 246 | 1,297 | 0.306 | +769 | 2,066 | 2,252 / 1,164 / 0.493 | 20261221_011356 |
@@ -392,7 +395,7 @@ EUR, CV on the 2,799 development returners; lower RMSE and MAE are better. All r
 | *Floor (training mean)* | | | | *2,557* | | | | | | |
 
 *The same model scored with the fixed settings used in the corresponding experiment (no tuning inside the
-folds). Those settings were tuned earlier on the same folds, so this column is optimistic; the nested score is
+folds). Those settings were tuned earlier on the same folds, so this column may be optimistic; the nested score is
 the preferred estimate.
 
 For gradient boosting and HistGradientBoosting, `vote` (section 2) passes the rule and has the best mean of
@@ -410,11 +413,13 @@ their passing methods.
   about ±100 RMSE on 506 customers are within the noise, and choosing on the locked test would turn it into a
   tuning set.
 
-**Final model:** XGBoost with RFE, both tuned together (`n_estimators 265, learning_rate 0.063, max_depth 1,
+**Final model:** XGBoost with RFE, both selected together (`n_estimators 265, learning_rate 0.063, max_depth 1,
 min_child_weight 52.8, subsample 0.91, colsample_bytree 0.57, reg_lambda 1.10, reg_alpha 2.09`, 38 columns).
 Depth-1 trees: each tree uses one column, so the model is a sum of one-column effects, which suits the small and
-noisy regression set. The locked test (506 returning customers) agrees with the choice: RMSE 2,204, MAE 1,160,
-R² 0.51, better than the earlier HGB (2,317 / 1,193 / 0.46); it was not used to choose.
+noisy regression set. The nested-CV locked test (506 returning customers) achieved RMSE 2,204, MAE 1,160
+and R² 0.514, better than the earlier HGB (2,317 / 1,193 / 0.46).
+
+The final fixed-parameter execution (`20261222_115412`) achieved CV RMSE **1,973 ± 252**, MAE **1,262** and R² **0.353**, with locked-test RMSE **2,198**, MAE **1,159** and R² **0.516**. These fixed-setting results are reported separately from the nested-CV results used to select the model.
 
 ---
 
@@ -463,7 +468,7 @@ ROC AUC 0.789, random forest + `rfe` had RMSE 2,011; see sections 2 and 5).
 
 The original 50-trial comparison favoured the oblique random forest over CatBoost.
 
-**Oblique random forest vs CatBoost — original configurations (47 candidates, no selection):**
+**Oblique random forest vs CatBoost - original configurations (47 candidates, no selection):**
 
 | Fold | Oblique RF | CatBoost | Difference |
 |---|---|---|---|
@@ -482,7 +487,7 @@ After expanding the CatBoost search space to 100 trials, CatBoost achieved a nes
 **0.789 ± 0.025**, improving on both its original configuration (0.7861) and the oblique random forest (0.7878).
 
 The model is chosen by the best mean nested-CV ROC AUC, so the final classifier is now **CatBoost**. The
-difference is small relative to variation between folds. The locked test was not used to make this decision.
+difference is small relative to variation between folds. The locked test was not used as the model-selection criterion.
 
 ### Final models
 
@@ -492,16 +497,21 @@ difference is small relative to variation between folds. The locked test was not
 | Feature selection (in the pipeline) | None: all 50 columns | `rfe` (linear model): 38 of 50 columns |
 | Settings (`config.yaml`) | 1,131 iterations; `learning_rate 0.006494`, `depth 4`, `l2_leaf_reg 8.434`, `random_strength 12.16` | `n_estimators 265, learning_rate 0.063, max_depth 1, min_child_weight 52.8, subsample 0.91, colsample_bytree 0.57, reg_lambda 1.10, reg_alpha 2.09` |
 | Where the settings come from | Tuning on all development rows using the expanded 100-trial search (run 20261221_151544) | Tuning on all development rows (run 20261221_151544) |
-| Decision threshold | **0.49** (median of the folds' F1-best thresholds) | – |
+| Decision threshold | **0.47** in the final fixed-parameter execution | – |
 | Preprocessing | Target encoder, robust scaler, median + KNN imputation, winsorising | Same |
 | Training window | All years | All years |
-| Honest CV estimate (nested) | ROC AUC **0.789 ± 0.025**, F1 0.753 (honest 0.749) | RMSE 2,014, MAE 1,289, R² 0.324 |
-| Train–validation gap | **−0.005 AUC** | +574 RMSE |
-| Locked test | **ROC AUC 0.815, F1 0.773** | RMSE 2,204, MAE 1,160, R² 0.514 |
-| Why | Best documented mean ROC AUC after the expanded search; no selection method passes the rule | `rfe` passes the rule; lowest RMSE of the 10 models' chosen setups |
+| Honest CV estimate (nested) | ROC AUC 0.789 ± 0.025, F1 0.753 (honest 0.749) | RMSE 2,014, MAE 1,289, R² 0.324 |
+| Train–validation gap (nested CV) | −0.005 AUC | +574 RMSE |
+| Locked test (nested-CV run) | ROC AUC 0.815, F1 0.773 (threshold 0.49) | RMSE 2,204, MAE 1,160, R² 0.514 |
+| Final fixed-parameter CV | ROC AUC 0.791 ± 0.027 | RMSE 1,973 ± 252, MAE 1,262, R² 0.353 |
+| Final fixed-parameter locked test | ROC AUC 0.814, F1 0.779 | RMSE 2,198, MAE 1,159, R² 0.516 |
+| Why | Best documented mean nested-CV ROC AUC after the expanded search; no selection method passes the rule | `rfe` passes the rule; lowest RMSE of the 10 models' chosen setups |
 
-Tuning is on in the final run and every random step is seeded, so `python main.py` repeats the tuning procedure.
-After the run, both models are refit on every labelled row, the locked rows included.
+The selected configurations are fixed in the final `config.yaml`, with tuning disabled for both tasks. This avoids repeating Optuna during execution while preserving the hyperparameters chosen in the tuning experiments.
+
+The nested-CV scores are used to compare and select the models. The fixed-parameter results are reported separately because the settings were previously selected using the same development data and therefore may give an optimistic estimate of generalization performance.
+
+After evaluation, both models are refit on every labelled row, including the locked-test rows, for generating the final predictions.
 
 **Kaggle:** the previously documented submission scored F1 0.795 on the public leaderboard.
 This score should be associated with the corresponding submitted file rather than assumed to belong to the
@@ -518,9 +528,11 @@ Every run report measures overfitting in three ways:
   outer folds.
 - The **locked test**: the final check on the most recent rows, not used for model selection.
 
-Numbers below are from the final models (nested CV): CatBoost without feature selection and XGBoost with RFE.
+The nested-CV results below are retained as the main overfitting assessment of the selection procedures. The final execution uses fixed hyperparameters and is reported separately.
 
 ### Classification: a small gap
+
+**Nested CV with tuning (`20261221_151544`):**
 
 | Fold | Train AUC | Validation AUC | Gap |
 |---|---:|---:|---:|
@@ -531,20 +543,23 @@ Numbers below are from the final models (nested CV): CatBoost without feature se
 | 5 | 0.803 | 0.792 | +0.010 |
 | **Mean** | | **0.789** | **−0.005** |
 
-- The final CatBoost model has a very small, slightly negative mean train–validation AUC gap. This indicates
-  that, on average, the outer validation scores were marginally higher than the training scores recorded
-  during nested CV.
-- The third fold remains the most difficult period, with validation AUC 0.748 and a positive gap of 0.039.
-- The final locked test reaches ROC AUC 0.815, above the nested-CV mean of 0.789.
+- The selected CatBoost model had a very small, slightly negative mean train–validation AUC gap during nested CV.
+- The third fold was the most difficult period, with validation AUC 0.748 and a positive gap of 0.039.
+- The nested-CV run's locked test achieved ROC AUC 0.815, above the nested-CV mean of 0.789.
 - The model uses depth-4 trees, a low learning rate, L2 regularisation and random-strength regularisation.
 - Optuna's mean inner-fold score was 0.764, below the honest outer-fold score of 0.789. Thus, there was no
   positive average inner-to-outer optimism for this run, although this does not prove that the broader
   model-selection process is free of optimism.
 
-The negative average train–validation gap is not evidence that the model can never overfit. It reflects the
-observed scores across the evaluated time periods.
+**Final fixed-parameter execution (`20261222_115412`):**
+
+The fixed-parameter CatBoost achieved mean CV ROC AUC **0.791**, with a mean train–validation gap of **+0.024**. The locked test achieved ROC AUC **0.814**.
+
+The difference between the two evaluations reflects the use of fold-specific tuned configurations in nested CV versus the same final hyperparameters in every fold when tuning is disabled.
 
 ### Regression: a moderate gap, explained by the noisy target
+
+**Nested CV with tuning (`20261221_151544`):**
 
 | Fold | Train RMSE | Validation RMSE | Gap |
 |---|---:|---:|---:|
@@ -559,22 +574,28 @@ observed scores across the evaluated time periods.
   on every labelled row.
 - Spend is very noisy: a few customers spend much more than the rest, so some gap cannot be avoided.
   The validation RMSE stays below the floor of 2,557 (predicting the mean).
-- On the locked test the RMSE is higher (2,204) but R² is better (0.51 vs 0.32 in CV). This is compatible
+- On the nested-CV run's locked test, RMSE was higher (2,204), but R² was also higher (0.514 vs 0.324 in CV). This is compatible
   with greater target variability during that period, although it does not rule out overfitting.
 - Tuning was optimistic on its inner folds (1,774 vs 2,014 on the outer folds), so the nested score is
   the one reported and used for model comparison.
 
+**Final fixed-parameter execution (`20261222_115412`):**
+
+The final XGBoost + RFE configuration achieved mean CV RMSE **1,973**, a mean train–validation RMSE gap of **+512**, and locked-test RMSE **2,198**.
+
+These results describe the chosen fixed configuration rather than the full tuning procedure and should not replace the nested-CV estimates when comparing models.
+
 ### What we did against it
 
 - **Regularised trees:** the final CatBoost classifier uses depth-4 trees, L2 regularisation, random-strength
-  regularisation and a low learning rate. XGBoost regression uses depth-1 trees, at least 53 units of weight
-  per leaf and L1 / L2 penalties. Untuned forests had an AUC gap of about +0.2, and random forest regression
+  regularisation and a low learning rate. XGBoost regression uses depth-1 trees, a minimum child weight of
+  approximately 53 and L1 / L2 penalties. Untuned forests had an AUC gap of about +0.2, and random forest regression
   with depth 30 had an RMSE gap of +952 or more.
 - **Narrower search ranges** towards small trees, after the first tuning round showed that large trees overfit.
   The final CatBoost search was widened where additional flexibility and regularisation improved results.
-- **Nested CV for every reported score:** for regression Optuna's inner score was about 190–290 RMSE more
-  optimistic than the outer folds for every model, so only the nested scores are reported and compared.
-- **Feature selection inside the pipeline:** regression keeps 38 of 50 columns (RFE), which lowered RMSE
+- **Nested CV for model selection:** for regression Optuna's inner score was about 190–290 RMSE more
+  optimistic than the outer folds for every model, so nested scores are used for comparison.
+- **Feature selection inside the pipeline:** regression keeps 38 of 50 columns (RFE), which lowered nested-CV RMSE
   from 2,097 to 2,014; selecting inside each fold keeps the estimate honest.
 - **Shorter training windows were rejected** partly because they raised the gap (classification +0.013 → +0.029
   with 4 years, earlier feature set).
@@ -593,6 +614,8 @@ observed scores across the evaluated time periods.
 The client interface was tested with a brand-new customer (no history, not in `clientes.csv`), with a customer
 who has no history but is known in `clientes.csv`, and with a returning customer.
 
+The default configuration runs with tuning disabled, using the previously selected CatBoost and XGBoost + RFE hyperparameters. Explainability and Open-Ended Analysis run as part of the full pipeline when enabled.
+
 ---
 
 ## 10. Explainability
@@ -604,9 +627,9 @@ We used three methods to understand the models' predictions:
 - **SHAP:** identifies the most influential features overall and explains individual predictions.
 - **LIME:** provides a second explanation for individual classification predictions.
 
-The global results below come from the saved model explanation outputs in `results/shap/`.
+The global results below come from the saved model explanation outputs in `results/shap/`, corresponding to the final fixed-parameter configuration.
 
-### Classification — CatBoost (final model)
+### Classification - CatBoost (final model)
 
 For the final CatBoost model, both permutation importance and SHAP identify variables related to purchase
 history and frequency as important predictors.
@@ -615,21 +638,21 @@ history and frequency as important predictors.
 
 | Feature | Mean AUC Decrease |
 |---|---:|
-| `purchase_count_365d` | 0.00240 |
-| `line_discount` | 0.00212 |
-| `purchase_rate` | 0.00211 |
-| `transport_method` | 0.00191 |
-| `postal_area` | 0.00187 |
+| `line_discount` | 0.00249 |
+| `purchase_rate` | 0.00242 |
+| `purchase_count_365d` | 0.00231 |
+| `transport_method` | 0.00206 |
+| `postal_area` | 0.00203 |
 
 **Top features by mean absolute SHAP:**
 
 | Feature | Mean Absolute SHAP |
 |---|---:|
-| `purchase_rate` | 0.02539 |
-| `purchase_count_365d` | 0.02164 |
-| `purchase_frequency` | 0.02148 |
-| `spend_365d` | 0.01972 |
-| `prior_mean_gap_days` | 0.01803 |
+| `purchase_frequency` | 0.02589 |
+| `purchase_rate` | 0.02497 |
+| `spend_365d` | 0.02038 |
+| `prior_mean_gap_days` | 0.01716 |
+| `purchase_count_365d` | 0.01479 |
 
 - `purchase_rate`, `purchase_count_365d` and `purchase_frequency` describe how frequently customers purchase
   and how much history is available.
@@ -640,20 +663,9 @@ history and frequency as important predictors.
 - The individual contributions of correlated history variables should be interpreted cautiously because
   their predictive information may overlap.
 
-LIME is used to provide an additional local explanation for classification predictions.
+LIME is used to provide an additional local explanation for classification predictions. Individual SHAP and LIME plots are available in `results/shap/classification/local/`.
 
-The earlier CatBoost configuration explained two individual observations:
-
-- Customer 1587 had a 25.8% probability of returning, with purchase frequency and previous purchases
-  contributing negatively.
-- Customer 4744 had a 96.7% probability of returning, with the same features contributing positively.
-- LIME fidelity R² was 0.27 and 0.52, suggesting that these earlier local explanations should be interpreted
-  cautiously.
-
-These individual figures belong to the earlier CatBoost configuration. The corresponding individual
-explanations of the final model must be taken from its current SHAP and LIME plots.
-
-### Regression — XGBoost with RFE (final model)
+### Regression - XGBoost with RFE (final model)
 
 The final XGBoost model uses RFE to retain 38 of the 50 transformed features.
 
@@ -661,35 +673,34 @@ The final XGBoost model uses RFE to retain 38 of the 50 transformed features.
 
 | Feature | RMSE Increase (€) |
 |---|---:|
-| `spend_per_year` | 140.21 |
-| `spend_365d` | 74.96 |
-| `spend_90d` | 50.22 |
-| `purchase_count_180d` | 36.78 |
-| `prior_total_spend` | 21.97 |
+| `spend_per_year` | 140.72 |
+| `spend_365d` | 72.95 |
+| `spend_90d` | 49.16 |
+| `purchase_count_180d` | 37.10 |
+| `purchase_month` | 22.48 |
 
 **Top features by mean absolute SHAP:**
 
 | Feature | Mean Absolute SHAP (€) |
 |---|---:|
-| `spend_per_year` | 484.01 |
-| `spend_365d` | 418.99 |
-| `purchase_month` | 149.68 |
-| `purchase_count_90d` | 116.39 |
-| `spend_per_detail` | 115.22 |
+| `spend_per_year` | 486.24 |
+| `spend_365d` | 417.83 |
+| `purchase_month` | 149.32 |
+| `purchase_count_90d` | 117.48 |
+| `spend_per_detail` | 110.81 |
 
 - `spend_per_year` is the most important feature in both methods, suggesting that historical spending
   intensity is particularly relevant to expected future spending.
 - `spend_365d` is also highly important, confirming that recent annual spending provides predictive
   information beyond purchase frequency alone.
-- `purchase_month` appears prominently in the SHAP ranking, indicating that seasonal information can
+- `purchase_month` appears prominently in both rankings, indicating that seasonal information can
   influence predicted spending.
-- `purchase_count_90d` and `spend_per_detail` contribute to the spending predictions, although they are
+- `purchase_count_90d` and `spend_per_detail` contribute to spending predictions, although they are
   ranked differently by permutation importance.
 - SHAP measures contributions in euros for the regression model, whereas permutation importance measures
   how much RMSE increases when a feature is shuffled.
 
-The previous HistGradientBoosting model had also highlighted historical spending variables, but its
-individual explanations belonged to a different model and are not reused as XGBoost results.
+Individual SHAP plots for regression are available in `results/shap/regression/local/`.
 
 ### Conclusion
 
@@ -706,7 +717,7 @@ Plots and rankings are saved in `results/shap/`.
 
 ---
 
-## 11. Open-Ended — Customer Segmentation and Model Reliability
+## 11. Open-Ended - Customer Segmentation and Model Reliability
 
 ### 11.1 Customer Segmentation
 
@@ -714,37 +725,37 @@ Plots and rankings are saved in `results/shap/`.
 
 **Methodology.** Combined the predicted probability of returning with the predicted spending if the customer
 returns. The classification threshold is read automatically from `models/threshold.json`, so it corresponds
-to the final CatBoost classifier (**0.49** in the selected run). The median predicted spending is used as the
+to the final CatBoost classifier (**0.47** in the final execution). The median predicted spending is used as the
 spending threshold to create four segments.
 
 **Results.** Segmented 986 purchase occasions using the final model predictions:
 
 | Segment | Purchases | Percentage | Commercial Action |
 |---|---:|---:|---|
-| High Value | 475 | 48.17% | Personalized retention |
-| Growth Potential | 196 | 19.88% | Cross-selling and upselling |
-| At Risk | 18 | 1.83% | Reactivation campaigns |
-| Low Priority | 297 | 30.12% | Automated campaigns |
+| High Value | 484 | 49.09% | Personalized retention |
+| Growth Potential | 215 | 21.81% | Cross-selling and upselling |
+| At Risk | 11 | 1.12% | Reactivation campaigns |
+| Low Priority | 276 | 27.99% | Automated campaigns |
 
 The corresponding segment-level predictions were:
 
 | Segment | Average Return Probability | Average Spend if Returns (€) | Average Expected Spend (€) |
 |---|---:|---:|---:|
-| High Value | 0.78 | 3,486.16 | 2,886.88 |
-| Growth Potential | 0.66 | 987.81 | 650.60 |
-| At Risk | 0.45 | 1,868.52 | 832.76 |
-| Low Priority | 0.36 | 733.83 | 267.19 |
+| High Value | 0.78 | 3,464.95 | 2,862.48 |
+| Growth Potential | 0.64 | 976.05 | 625.93 |
+| At Risk | 0.43 | 1,832.67 | 788.33 |
+| Low Priority | 0.35 | 730.88 | 257.60 |
 
-**Conclusion.** Almost half of the purchase occasions (48.17%) belong to the High Value segment, combining
+**Conclusion.** Almost half of the purchase occasions (49.09%) belong to the High Value segment, combining
 high predicted return probability with high spending potential.
 
-Growth Potential represents 19.88% of purchase occasions. These are likely to return but have lower expected
+Growth Potential represents 21.81% of purchase occasions. These are likely to return but have lower expected
 spending if they do, so cross-selling or upselling strategies may be appropriate.
 
-At Risk is the smallest segment (1.83%). These purchase occasions have relatively high predicted spending if
+At Risk is the smallest segment (1.12%). These purchase occasions have relatively high predicted spending if
 the customer returns but lower return probabilities, suggesting a potential opportunity for reactivation.
 
-Low Priority represents 30.12% and combines lower return probability with lower predicted spending. More
+Low Priority represents 27.99% and combines lower return probability with lower predicted spending. More
 automated, lower-cost engagement may be suitable.
 
 This segmentation helps the company prioritize commercial actions based on predicted customer behavior.
@@ -764,34 +775,34 @@ when the analysed population changes.
 and MAE, grouping observations by `is_first_purchase`.
 
 The analysis reads the reports generated by the same `main.py` run, ensuring that the group-level metrics
-correspond to the final models.
+correspond to the final fixed-parameter models.
 
-**Results — Final CatBoost and XGBoost models:**
+**Results - Final CatBoost and XGBoost models:**
 
 | Customer Type | Classification ROC AUC (n) | Recall | FPR | Regression RMSE | Regression MAE | Mean Spend |
 |---|---|---|---|---|---|---|
-| Returning Customer | 0.786 (4,097) | 0.81 | 0.41 | €2,037.9 | €1,302.8 | €2,048.9 |
-| First Purchase | 0.597 (332) | 0.06 | 0.04 | €1,557.2 | €885.6 | €1,105.4 |
+| Returning Customer | 0.790 (4,097) | 0.81 | 0.42 | €1,997.9 | €1,275.2 | €2,048.9 |
+| First Purchase | 0.603 (332) | 0.26 | 0.16 | €1,558.8 | €892.6 | €1,105.4 |
 
 **Classification.** The final CatBoost model performs substantially better for returning customers than for
-first-time customers (ROC AUC 0.786 vs. 0.597).
+first-time customers (ROC AUC 0.790 vs. 0.603).
 
 The difference is particularly visible in recall: the model identifies 81% of positive returning-customer
-observations but only 6% of positive first-purchase observations using the selected threshold.
+observations but only 26% of positive first-purchase observations using the selected threshold.
 
 This suggests that the classification model relies heavily on historical purchasing information, which is
 limited or unavailable for first-time customers.
 
-The first-purchase group also has a low false positive rate (0.04), indicating that the model makes relatively
-few positive predictions in that group. However, this comes at the cost of missing many actual returners.
+The first-purchase group also has a lower false positive rate (0.16 versus 0.42), indicating that the model makes
+relatively fewer positive predictions in that group. However, this comes at the cost of missing many actual returners.
 
-**Regression.** First-time customers have lower RMSE (€1,557.2 vs. €2,037.9) and lower MAE
-(€885.6 vs. €1,302.8), but their average spending is also substantially lower.
+**Regression.** First-time customers have lower RMSE (€1,558.8 vs. €1,997.9) and lower MAE
+(€892.6 vs. €1,275.2), but their average spending is also substantially lower.
 
 Relative to mean spending, MAE is approximately:
 
-- Returning customers: 63.6%.
-- First purchases: 80.1%.
+- Returning customers: 62.2%.
+- First purchases: 80.8%.
 
 Therefore, lower absolute errors do not necessarily indicate better relative predictive performance.
 
@@ -811,16 +822,17 @@ benefit from additional features or a dedicated modelling strategy in future wor
 ## Known limitations
 
 - The ranges, features and models were compared on the same CV folds across many tuned runs. The best of many
-  options may be slightly optimistic; the locked test provides an independent evaluation.
+  options may be slightly optimistic; the locked test provides a separate chronological evaluation within each run.
 - The original classification model comparison used 50 Optuna trials. The final CatBoost classifier was selected
   after an additional expanded hyperparameter search with 100 trials. Repeated comparisons on the same
   development folds may introduce some model-selection optimism.
+- The final execution uses fixed hyperparameters selected from the development data. Its fixed-setting CV results may be optimistic and should not replace the nested-CV scores used for model selection.
 - Every model was compared on the 47 candidates with and without one selection method (`kbest_f` for
   classification, `rfe` for regression); all five methods were tested only on the three closest models per task.
 - The encoder, scaler, imputer, outlier and training-window comparisons used an earlier feature set;
   they were not repeated with the 47 candidates and the selection step.
-- The final CatBoost classifier is substantially weaker for first purchases (out-of-fold AUC 0.597 on 332 rows,
-  recall 0.06) than for returning customers (AUC 0.786, recall 0.81). Most predictors describe purchase history,
+- The final CatBoost classifier is substantially weaker for first purchases (out-of-fold AUC 0.603 on 332 rows,
+  recall 0.26) than for returning customers (AUC 0.790, recall 0.81). Most predictors describe purchase history,
   which first-time customers do not have.
 - In the earliest outer fold, tuning's first inner fold trains on only 45 rows (3 days of July 2015), so the
   tuning inside that fold is noisier. The final settings come from tuning on all development
@@ -832,6 +844,5 @@ benefit from additional features or a dedicated modelling strategy in future wor
   are not necessarily meaningful.
 - Customer segmentation currently uses a batch-dependent median spending threshold, which should not be
   interpreted as a fixed operational threshold.
-- Although the final global SHAP and permutation-importance rankings are available, the final individual
-  SHAP and LIME explanations still require confirmation from the generated plots before their numerical
-  interpretations can be documented.
+- Global SHAP and permutation-importance rankings are available for the final models. The individual SHAP
+  and LIME explanations are retained as plots rather than described numerically in this document.

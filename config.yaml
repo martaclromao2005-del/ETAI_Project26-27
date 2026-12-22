@@ -291,16 +291,18 @@ feature_selection:
     rfe:               {select__n_features_to_select: {type: int, low: 5, high: 40}}
     from_model:        {select__threshold: {type: categorical, choices: ["mean", "median"]}}
 
+
 tuning:
-  enabled:                                          # per task (or one true/false for both)
-    classification: false                          # model settings and the selection step's k are tuned together
+  enabled:                                       # disabled for final execution; best parameters already selected
+    classification: false
     regression: false
-  n_trials:                                         # per task (or one number for both)
-    classification: 100                             # the wider CatBoost space needs more trials
-    regression: 50                                  # 30 -> 50: the narrower ranges below are covered much better
-  n_splits: 3                                       # purged time-series folds that score each candidate
+  n_trials:                                      # used only when tuning is enabled
+    classification: 100                          # CatBoost: 100 trials used during model selection
+    regression: 50                               # XGBoost: 50 trials used during model selection
+  n_splits: 3                                    # inner time-series CV folds used during tuning
   gap_days: 90
-  random_state: 42                                  # seeds the sampler
+  random_state: 42                               # reproducibility
+
   # search_spaces.<task>.<model type>. Keys are Pipeline parameter names, always written `model__<param>`:
   # for regression with log_target the `regressor__` part is added automatically.
   # Types: int / float (low, high, log) or categorical (choices). Ensembles take minutes per run:

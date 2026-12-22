@@ -17,7 +17,11 @@ This project predicts customer purchasing behavior over the next 90 days through
 - **Classification:** Predict whether a customer will make another purchase (`repeat_purchase_90d`).
 - **Regression:** Predict how much a customer will spend if they return (`spend_next_90d`).
 
-The final models are Oblique Random Forest for classification and XGBoost with RFE feature selection for regression.
+
+The final models are CatBoost for classification and XGBoost with RFE feature selection for regression.
+
+Hyperparameters were selected using Optuna and nested time-series cross-validation. In the final configuration, tuning is disabled and the selected hyperparameters are used directly, allowing the pipeline to be executed without repeating the full optimization process.
+
 
 Detailed methodology, model comparisons, and decisions are documented in `Notebooks/DECISIONS.md`.
 
@@ -86,7 +90,7 @@ The environment only needs to be created once. For future sessions, activate it 
 
 ## 2. Run the Project
 
-Make sure the virtual environment is activated before running the project.
+Make sure the virtual environment is activated and all dependencies are installed before running the project.
 
 To execute the complete pipeline:
 
@@ -94,11 +98,11 @@ To execute the complete pipeline:
 python main.py
 ```
 
-This performs preprocessing, feature selection, cross-validation, hyperparameter tuning, model evaluation, and final training.
+This performs data preprocessing, feature selection, cross-validation, model evaluation and final model training.
 
-It also saves the trained models, generates Kaggle predictions, and runs explainability analyses when enabled in `config.yaml`.
+The final configuration uses the hyperparameters previously selected through Optuna, with tuning disabled to avoid repeating the optimization process.
 
-The Open-Ended Analysis runs automatically at the end of the complete pipeline.
+The pipeline also saves the trained models, generates Kaggle predictions, and runs Explainability and Open-Ended analyses when enabled in `config.yaml`.
 
 To run only one task:
 
@@ -164,9 +168,14 @@ The full methodology and experimental results are available in `Notebooks/DECISI
 
 ## 6. App
 
-Client interface and presentation to the company with meaningfull insights.
+The project includes a Streamlit application that provides an interactive interface for exploring results, visualizing customer insights and generating predictions.
+
+After installing the dependencies, run:
 
 ```bash
-streamlit run app.py
+python -m streamlit run app.py
 ```
+
+The application can be stopped by pressing `Ctrl + C` in the terminal.
+
 Disclaimer: this app was built with help from AI tools. All forecasts, insights, and suggestions are based on historical data and may not always be accurate. Please use them as a guide to support your decisions, not as a replacement for human judgment.
