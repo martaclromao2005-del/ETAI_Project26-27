@@ -277,7 +277,7 @@ def fairness_report(y_true, oof_pred, X: pd.DataFrame, group_col: str = "is_firs
     new vs returning customers). Classification: size, base rate, AUC, recall and false positive rate.
     Regression: size, mean spend, RMSE, MAE, R2 and bias. Rows with an unknown group are "unknown".
     """
-    # The overall score can hide a weak group, so its showed the performance by group
+    # The overall score can hide a weak group, so it is shown by group
     df = pd.DataFrame({"group": X[group_col].astype(object).fillna("unknown").values,
                        "y": np.asarray(y_true), "pred": np.asarray(oof_pred)})
     lines = [f"Performance by {group_col} (development set, out-of-fold)", ""]

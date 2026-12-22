@@ -266,7 +266,7 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
     learned from the data (no mean, no quantile, no target) and everything is known at purchase time.
 
     Date parts            purchase_month, purchase_dayofweek (no year: test dates are later than any training date)
-    Customer              is_first_purchase (used only to split the performance report, not as a feature)
+    Customer              is_first_purchase (a feature, and the groups of the performance report)
     Current basket        discount_rate, margin_rate, spend_per_detail, has_shipping, has_discount
     Customer value        value_per_invoice, avg_spend_per_purchase, spend_volatility
     Rhythm / frequency    overdue_ratio (> 1 = "late"),spend_per_year, purchase_frequency
@@ -274,7 +274,7 @@ def add_engineered_features(df: pd.DataFrame, features_config: dict) -> pd.DataF
     Momentum              spend_ratio_90_365  (recent share of the last year's activity)
     Basket vs. habit      current_vs_prior_mean (this invoice / the customer's usual one)
 
-    Not every column here is a model feature: config.yaml (preprocessing.features.<task>) picks them.
+    Not every column here is a model feature: the lists in config.yaml pick them.
     """
     # Threshold below which a denominator counts as zero (see safe_ratio)
     eps = features_config.get("min_denominator", 1e-9)
@@ -456,13 +456,7 @@ def split_trainval_test(X, y, extras, date_column: str, test_size: float, buffer
 
 
 def task_preprocessing(preprocessing_config: dict, task: str) -> dict:
-    """
-    The preprocessing settings for one task: the shared settings (encoder, scaler, imputation, outliers, flags)
-    plus that task's feature lists from `preprocessing.features.<task>` in config.yaml.
-    The two tasks need different columns (feature selection notebook): regression, with ~3,300 rows and a very
-    noisy target, does better with far fewer features than classification.
-    Without a `features` block the shared lists are used, so older configs still work.
-    """
+    """The preprocessing settings for one task (both tasks share the lists in config.yaml)."""
     out = {key: value for key, value in preprocessing_config.items() if key != "features"}
     out.update((preprocessing_config.get("features") or {}).get(task, {}))
     return out

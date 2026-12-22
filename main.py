@@ -15,7 +15,6 @@ on the customers who return):
 -> [if explain.enabled: explanations of the saved models (SHAP, LIME, permutation importance) in results/shap/]
 """
 import argparse
-from importlib.resources import path
 import json
 import os
 import shutil
@@ -25,7 +24,6 @@ from datetime import datetime
 import joblib
 import numpy as np
 import optuna
-from sklearn import metrics
 import yaml
 from sklearn.base import clone
 from sklearn.metrics import f1_score
@@ -125,7 +123,7 @@ def run_task(task: str, dev: tuple, lock: tuple, full: tuple, config: dict, run:
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_lock)} locked test rows (not used until the end)"
           f"   |   training window: {window_label}")
 
-    prep_cfg = task_preprocessing(config["preprocessing"], task)                  # shared settings + this task's features
+    prep_cfg = task_preprocessing(config["preprocessing"], task)                  # preprocessing settings for this task
     recency_cfg = (config.get("recency_weights") or {}).get(task) or {}
     recency = f"half-life {recency_cfg['half_life_years']}y" if recency_cfg.get("enabled", False) else "off"
     imputer = (prep_cfg.get("imputation") or {}).get("numeric_strategy", "median")
@@ -329,7 +327,7 @@ def main():
     df_raw, df_test_raw, clients = load_data(data_cfg["train_path"], data_cfg["test_path"], data_cfg["clients_path"])
     df_train = prepare_dataset(df_raw, clients, config, training=True)
     X, y, extras = split_features_target(df_train, data_cfg)
-    for task in tasks:                                                           # each task has its own feature list
+    for task in tasks:                                                           # fail early if a listed column is missing
         check_feature_columns(X, task_preprocessing(config["preprocessing"], task))
 
     # 2. From here on, every decision uses the development set only; the latest rows stay locked.
