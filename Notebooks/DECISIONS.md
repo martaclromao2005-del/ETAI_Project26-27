@@ -4,7 +4,7 @@
 What we decided at each step, the alternatives we tested and the evidence. Numbers come from the run reports in
 `results/`, the scoreboard `results/runs.csv`, the comparison of every option
 (`results/grid_20261220.csv` and `results/grid_20261221.csv`) and the notebooks in `Notebooks/` (`EDA.ipynb`,
-`Feature_Engineering.ipynb`, `feature_selection.ipynb`, `feature_selection_auto.ipynb`). Every setting named here lives in `config.yaml`.
+`Feature_Engineering.ipynb`, `feature_selection.ipynb`). Every setting named here lives in `config.yaml`.
 
 The final models are CatBoost for classification and XGBoost with RFE for regression. Model selection was based on the nested cross-validation results from run `20261221_151544`, with tuning enabled. The final execution, `20261222_115412`, uses the selected hyperparameters with tuning disabled. The two evaluations are distinguished throughout this document.
 
@@ -41,7 +41,7 @@ training file and the Kaggle file (`prepare_dataset` in `src/preprocessing.py`).
 | Negative values in counts, gaps, spend and tenure | Set to missing | EDA |
 | Values that break a logical order: `spend_180d` ≤ `spend_365d`, `spend_365d` ≤ `prior_total_spend`, `prior_min` ≤ `prior_mean` ≤ `prior_max` | The wrong value is set to missing (1-cent tolerance for rounding) | `spend_365d` > total history: 39 rows in train, 7 in Kaggle |
 | Missing values that can be recalculated exactly | Recalculated: mean value = total ÷ count; mean gap and days since last purchase from tenure and count | Formulas in `repair_history_gaps` |
-| Values that cannot exist yet: mean, minimum and maximum purchase value with no past purchase; std of purchase value with ≤ 1 past purchase; std of the gap between purchases with ≤ 2 (fewer than two gaps) | Set to 0, not imputed: a median would invent a history the customer does not have. `prior_mean_gap_days` is deliberately not filled (0 would mean "buys every day"); `purchase_rate` replaces it (section 2) | `fill_structural_gaps`, `diagnostics.structural_zero_fill` |
+| Values that cannot exist yet: mean, minimum and maximum purchase value with no past purchase; std of purchase value with ≤ 1 past purchase; std of the gap between purchases with ≤ 2 (fewer than two gaps) | Set to 0, not imputed: a median would invent a history the customer does not have. `prior_mean_gap_days` is deliberately not filled (0 would mean "buys every day"); `purchase_rate` covers these customers (section 2) | `fill_structural_gaps`, `diagnostics.structural_zero_fill` |
 | Category labels with a repeated prefix ("Maybe Tomorrow Payment 7") | Kept only the code ("7") | 6 columns (`payment_type`, `salesperson`, `transport_method`, `document_series`, `postal_area`, `commercial_region`) |
 | Numbers stored as text or float because of gaps | Converted to integers / dates | EDA |
 | Column names in two languages | Renamed to one English convention | `column_mapping` |
@@ -61,8 +61,8 @@ They use only the row itself, so they cannot leak information between rows (`add
 
 | Feature | Formula | Why |
 |---|---|---|
-| `recency_score` | 90 / (90 + days since last purchase); 0 for a first purchase | Replaces the raw recency, which has no value for a first purchase. 90 days = 0.5 |
-| `purchase_rate` | 90 / (90 + mean gap between purchases); 0 with fewer than 2 purchases | Replaces `prior_mean_gap_days`, where a fill of 0 would mean "buys every day" |
+| `recency_score` | 90 / (90 + days since last purchase); 0 for a first purchase | Recency on a 0–1 scale, also defined for first purchases (0). 90 days = 0.5 |
+| `purchase_rate` | 90 / (90 + mean gap between purchases); 0 with fewer than 2 purchases | Purchase rhythm on a 0–1 scale, also defined with fewer than 2 purchases (0) |
 | `overdue_ratio` | Days since last purchase ÷ usual gap | A customer late compared with their own rhythm returns less often |
 | `spend_per_year` | Past spend ÷ years as a customer | Spend level independent of tenure (regression) |
 | `discount_rate`, `spend_per_detail` | Discount ÷ total, total ÷ number of lines | Basket shape |
@@ -70,7 +70,7 @@ They use only the row itself, so they cannot leak information between rows (`add
 | `<col>_was_missing` | 1 when `days_since_previous_purchase`, `spend_365d` or `payment_type` was missing | Missingness is informative (EDA) |
 
 Switching the raw recency and gap columns to `recency_score` / `purchase_rate` raised ROC AUC from 0.7839 to
-0.7864 (regression unchanged), measured with an earlier feature set. It replaced an earlier option that filled them with a "very long gap" of 3,650
+0.7864 (regression unchanged), measured with an earlier feature set (the raw columns are still among the 47 candidates). It replaced an earlier option that filled them with a "very long gap" of 3,650
 days (+0.0007, 2 of 5 folds).
 
 ### Steps inside the pipeline
@@ -145,7 +145,7 @@ The five methods of the course are implemented (`feature_selection.method`, `bui
 | `from_model` | Embedded | Random-forest importance above the mean or median |
 | `vote` | Combined | Columns chosen by at least `min_votes` of a random forest, gradient boosting and an L1 model |
 
-`Notebooks/feature_selection.ipynb` and `Notebooks/feature_selection_auto.ipynb` compare them with `k = 10`. The choice was made with every
+`Notebooks/feature_selection.ipynb` compares them with `k = 10`. The choice was made with every
 method tuned (nested CV, `k` from 5 to 40), on the original final-model candidates and the two closest models of each task
 (`results/grid_20261220.csv`). "Folds better" compares with the same model and all 50 transformed columns, no selection.
 
@@ -162,7 +162,7 @@ method tuned (nested CV, `k` from 5 to 40), on the original final-model candidat
 
 The rule for switching a method on: it must beat "no selection" with the same model on the mean **and** in at
 least 4 of the 5 folds (counting folds alone would ignore how large each difference is). The model is then chosen by
-the best mean. `Notebooks/feature_selection_auto.ipynb` applies this rule to the original comparison.
+the best mean. `Notebooks/feature_selection.ipynb` applies this rule to the original comparison.
 
 For classification, no method passes the rule in the original comparison, for any of the three models, so
 **selection is off**. The closest is `kbest_f` with the oblique random forest (0.7885 vs 0.7878), better in only
@@ -212,7 +212,7 @@ many rows. Random folds would let the model learn from a customer's future purch
 - Classification: AUC 0.50, and F1 0.711 when everyone is predicted to return.
 - Regression: RMSE 2,557 when every customer is predicted the training mean.
 
-**Comparing two options.** Differences are read per fold, and with the corrected paired t-test, because the
+**Comparing two options.** Differences are read per fold, because the
 folds vary much more than most differences between options (AUC 0.74–0.82 between folds).
 
 **No leakage, checked.** `python check_leakage.py` confirms that the model inputs hold no target, identifier or
@@ -258,17 +258,17 @@ hyperparameter search space and 100 Optuna trials, as described below.
 
 | Model | No Selection | + `kbest_f` (folds better) | Chosen Setup | ROC AUC (nested CV, mean ± std) | F1 (out-of-fold) | Threshold | Train–Val Gap | ROC AUC, Fixed Settings* | Locked Test ROC AUC / F1 | Run |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **Oblique Random Forest** | **0.7878** | 0.7885 (3/5) | No selection | **0.788 ± 0.026** | 0.750 | 0.48 | +0.059 | 0.788 | 0.812 / 0.787 | 20261220_031647 |
-| CatBoost | 0.7861 | 0.7859 (2/5) | No selection | 0.786 ± 0.028 | 0.748 | 0.45 | +0.052 | 0.787 | 0.815 / 0.784 | 20261220_015941 |
-| Random Forest | 0.7856 | 0.7856 (2/5) | No selection | 0.786 ± 0.027 | 0.750 | 0.38 | +0.076 | 0.785 | 0.811 / 0.787 | 20261220_041740 |
-| Logistic Regression | 0.7852 | 0.7852 (3/5) | No selection | 0.785 ± 0.030 | 0.748 | 0.43 | −0.015 | 0.786 | 0.808 / 0.785 | 20261221_004000 |
-| XGBoost | 0.7852 | 0.7769 (2/5) | No selection | 0.785 ± 0.028 | 0.748 | 0.41 | +0.040 | 0.787 | 0.815 / 0.796 | 20261221_010140 |
-| LightGBM | 0.7830 | 0.7752 (2/5) | No selection | 0.783 ± 0.026 | 0.748 | 0.45 | +0.026 | 0.782 | 0.809 / 0.783 | 20261221_010759 |
+| **Oblique Random Forest** | **0.7878** | 0.7885 (3/5) | No selection | **0.788 ± 0.026** | 0.751 | 0.48 | +0.059 | 0.788 | 0.812 / 0.787 | 20261220_031647 |
+| CatBoost | 0.7861 | 0.7859 (2/5) | No selection | 0.786 ± 0.028 | 0.749 | 0.45 | +0.052 | 0.787 | 0.815 / 0.784 | 20261220_015941 |
+| Random Forest | 0.7856 | 0.7856 (2/5) | No selection | 0.786 ± 0.027 | 0.751 | 0.38 | +0.076 | 0.785 | 0.811 / 0.787 | 20261220_041740 |
+| Logistic Regression | 0.7852 | 0.7852 (3/5) | No selection | 0.785 ± 0.030 | 0.749 | 0.43 | −0.015 | 0.786 | 0.808 / 0.785 | 20261221_004000 |
+| XGBoost | 0.7852 | 0.7769 (2/5) | No selection | 0.785 ± 0.028 | 0.749 | 0.41 | +0.040 | 0.787 | 0.815 / 0.796 | 20261221_010140 |
+| LightGBM | 0.7830 | 0.7752 (2/5) | No selection | 0.783 ± 0.026 | 0.749 | 0.45 | +0.026 | 0.782 | 0.809 / 0.783 | 20261221_010759 |
 | Gradient Boosting | 0.7823 | 0.7765 (2/5) | No selection | 0.782 ± 0.028 | 0.742 | 0.42 | +0.027 | 0.781 | 0.808 / 0.769 | 20261221_004231 |
 | AdaBoost | 0.7802 | 0.7760 (1/5) | No selection | 0.780 ± 0.029 | 0.739 | 0.44 | −0.000 | 0.782 | 0.816 / 0.778 | 20261221_004207 |
 | HistGradientBoosting | 0.7797 | 0.7755 (3/5) | No selection | 0.780 ± 0.030 | 0.743 | 0.40 | +0.030 | 0.785 | 0.808 / 0.746 | 20261221_005524 |
 | Naive Bayes | 0.7791 | 0.7765 (0/5) | No selection | 0.779 ± 0.026 | 0.741 | 0.05 | −0.044 | 0.780 | 0.792 / 0.786 | 20261221_004007 |
-| Decision Tree | 0.7418 | **0.7526 (4/5)** | `kbest_f`, k 10 | 0.753 ± 0.033 | 0.730 | 0.35 | +0.032 | 0.748 | 0.785 / 0.753 | 20261221_004121 |
+| Decision Tree | 0.7418 | **0.7526 (4/5)** | `kbest_f`, k 10 | 0.753 ± 0.033 | 0.731 | 0.35 | +0.032 | 0.748 | 0.785 / 0.753 | 20261221_004121 |
 | *Floors* | | | | *0.500* | *0.711 (all predicted to return)* | | | | *0.500 / 0.746* | |
 
 *The same model scored with the fixed settings used in the corresponding experiment (no tuning inside the folds).
@@ -301,8 +301,7 @@ After the original comparison, CatBoost was evaluated with a wider hyperparamete
 The expanded search improved CatBoost's nested-CV ROC AUC by approximately 0.0031 compared with its original
 configuration and by 0.0014 compared with the oblique random forest.
 
-The expanded CatBoost configuration improved on the original CatBoost configuration in 4 of 5 folds,
-according to the final configuration notes.
+It beat the original CatBoost in 4 of 5 folds (runs 20261221_151544 vs 20261220_015941).
 
 Although the gain is small relative to fold-to-fold variation, CatBoost now has the highest documented
 mean nested-CV ROC AUC and was therefore selected as the final classification model.
@@ -513,9 +512,7 @@ The nested-CV scores are used to compare and select the models. The fixed-parame
 
 After evaluation, both models are refit on every labelled row, including the locked-test rows, for generating the final predictions.
 
-**Kaggle:** the previously documented submission scored F1 0.795 on the public leaderboard.
-This score should be associated with the corresponding submitted file rather than assumed to belong to the
-latest CatBoost submission without verification.
+**Kaggle:** the final submission (`results/submission.csv`, threshold 0.47) scored F1 0.798 on the public leaderboard.
 
 ---
 

@@ -16,7 +16,7 @@ data:
   date_column: "purchase_date"
   target_clf: "repeat_purchase_90d"                 # classification target
   target_reg: "spend_next_90d"                      # regression target (defined only for customers who return)
-  group_column: "is_first_purchase"                 # never tuned on; used only for the performance-by-group report
+  group_column: "is_first_purchase"                 # groups of the performance-by-group report (also a feature)
   column_mapping:
     "Total a Pagar": "total_amount_due"
     "Total Bruto": "gross_total"
@@ -56,8 +56,7 @@ evaluation:
   classification:
     metrics: ["roc_auc", "average_precision", "f1", "accuracy"]
     selection_metric: "roc_auc"
-    # A number (e.g. 0.5), or "auto" = median of the per-fold F1-maximising thresholds of this run. "auto" because
-    # tuning is on: every run chooses its settings again, so the threshold is chosen again with them.
+    # A number (e.g. 0.5), or "auto" = median of the per-fold F1-best thresholds (0.47 now; Kaggle F1 0.798)
     threshold: auto
   regression:
     metrics: ["neg_root_mean_squared_error", "neg_mean_absolute_error", "r2"]
@@ -75,7 +74,7 @@ diagnostics:
     "detail_count", "invoice_count_current_purchase",
     "purchase_count_30d", "purchase_count_90d", "purchase_count_180d", "purchase_count_365d"
   ]
-  # Impossible values and 1e9 sentinels become NaN (safe on the Kaggle test rows too)
+  # Impossible values and 1e9 sentinels become NaN
   validity_rules:
     days_since_previous_purchase: {min: 0}
     prior_mean_purchase_value: {min: 0, max: 10000000}
@@ -198,25 +197,15 @@ preprocessing:
     categorical_strategy: "constant"
     categorical_fill_value: "missing"
   outliers:
-    method: "winsorize"                             # winsorize | none (none, earlier feature set: -0.001 AUC CatBoost, no clear change elsewhere)
+    method: "winsorize"                             # winsorize | none
     lower_quantile: 0.01
     upper_quantile: 0.99
 
-# One model per task. `type` is one of: dummy | logistic_regression (classification) | ridge (regression) |
-# naive_bayes (classification) | decision_tree | random_forest | oblique_random_forest | adaboost |
-# gradient_boosting | hist_gradient_boosting | xgboost | lightgbm | catboost
 model:
   classification:
     type: "catboost"
-    # Chosen with the wider search space (100 trials, nested CV, 47 candidates, no feature selection): ROC AUC 0.7892,
-    # better than CatBoost with the earlier, narrower space (0.7861) in 4 of 5 folds, and the best mean of all
-    # classifiers (oblique random forest 0.7878). Tuning is on, so these params are the fixed settings; the tuned
-    # ones are chosen again in every run (search spaces under tuning:).
-    # Settings tuning chose on all development rows (wider space):
     params: {iterations: 1131, learning_rate: 0.006494, depth: 4, l2_leaf_reg: 8.434, random_strength: 12.16, random_seed: 42}
-    # Best settings of every other model on the 47 candidates (tuned grid, nested CV, 50 Optuna trials, earlier
-    # search spaces; no feature selection unless noted), to swap in together with `type` (class_weight "balanced"
-    # weights each class by 1 / its frequency). Full table: Notebooks/DECISIONS.md, section 4.
+
     # oblique_random_forest:  {n_estimators: 200, n_components: 12, max_depth: 10, min_samples_leaf: 24, random_state: 42, n_jobs: -1}                            # AUC 0.7878, run 20261220_031647
     # random_forest:          {n_estimators: 200, max_depth: 10, min_samples_leaf: 36, max_features: 0.33, random_state: 42, n_jobs: -1, class_weight: balanced}  # AUC 0.7856, run 20261220_041740
     # logistic_regression:    {C: 0.008801, max_iter: 2000, class_weight: balanced}                                                                               # AUC 0.7852, run 20261221_004000
@@ -229,16 +218,9 @@ model:
     # decision_tree:          {max_depth: 4, min_samples_leaf: 105, criterion: entropy, random_state: 42, class_weight: balanced}                                 # AUC 0.7526 with kbest_f, k 10 (the only model where selection passed), run 20261221_004121
   regression:
     type: "xgboost"
-    log_target: false                                 # tested with HGB: true predicts near the median and under-predicts (RMSE 2,178 vs 1,947)
-    # Chosen together with the RFE selection step (results/grid_20261220.csv): on the 47 candidate
-    # features, XGBoost + RFE had the lowest nested-CV RMSE (2,014; better than XGBoost without selection in 4/5
-    # folds), ahead of gradient boosting + vote (2,028) and HGB + vote (2,073). Tuning is on, as for classification.
-    # Settings tuning chose on all development rows with the rfe step (k 38), run 20261220_060056:
+    log_target: false                                 
     params: {n_estimators: 265, learning_rate: 0.06265, max_depth: 1, min_child_weight: 52.85, subsample: 0.9062, colsample_bytree: 0.5679, reg_lambda: 1.099, reg_alpha: 2.089, random_state: 42, n_jobs: -1}
-    # Best settings of every other model on the 47 candidates (tuned grid, nested CV, 50 Optuna trials), to swap in
-    # together with `type`. Full table: Notebooks/DECISIONS.md, section 5.
-    # With the vote selection step (feature_selection: enabled true, method "vote", min_votes 1; it passed the
-    # >= 4/5 rule for both):
+
     # gradient_boosting:      {n_estimators: 92, learning_rate: 0.1201, max_depth: 1, min_samples_leaf: 39, subsample: 0.6067, random_state: 42}           # RMSE 2,028, run 20261220_051340
     # hist_gradient_boosting: {max_iter: 98, learning_rate: 0.1959, max_leaf_nodes: 2, min_samples_leaf: 48, l2_regularization: 0.1775, random_state: 42}  # RMSE 2,073, run 20261220_045523
     # With the rfe selection step (method "rfe", k 29; passed the rule, 4/5 folds):
@@ -253,9 +235,7 @@ model:
 
 # Recency weights, per task: recent purchases count more when the model (and the feature-selection step, if it is
 # on) is trained. A row's weight halves every `half_life_years`, counted back from the newest training row of each
-# fold. Not available for oblique_random_forest.
-# Off: tested for regression on the 5 development folds (with the HGB model of that time), which got worse:
-# RMSE 1,925 without weights, 1,941 / 1,943 / 1,967 with a half-life of 4 / 2 / 1 years. To switch on: enabled: true.
+# fold.
 recency_weights:
   classification: {enabled: false, half_life_years: 4}
   regression: {enabled: false, half_life_years: 4}

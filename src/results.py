@@ -70,7 +70,7 @@ def save_submission(path: str, extras_test: pd.DataFrame, clf_proba, reg_pred, d
 
       path                      Kaggle file: ID, repeat_purchase_90d (0/1 at `threshold`)
       <path>_spend.csv          ID, repeat_purchase_90d, spend_next_90d -- ONLY rows predicted to return
-      <path>_full.csv           every row: label, probability, spend if she returns, expected spend
+      <path>_full.csv           every row: label, probability, spend if the customer returns, expected spend
                                 (probability x spend), for the dashboard and the client interface
 
     The regression model learned only from returning customers, so its output is the spend GIVEN a return;

@@ -57,19 +57,19 @@ st.markdown(f"""
 .block-container {{ padding-top: 3.2rem; max-width: 1150px; }}
 .hero-title {{ font-family: 'Amatic SC', cursive; font-weight: 700; font-size: 3.6rem; line-height: 1.15;
               color: {ORANGE}; margin: 0; }}
-.hero-sub {{ font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.05rem; color: #111;
+.hero-sub {{ font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.05rem; color: inherit;
             margin-bottom: 0.5rem; }}
 .hero-band {{ background: {ORANGE}; color: white; text-align: center; font-family: Arial, Helvetica, sans-serif;
              font-weight: 700; font-size: 0.95rem; padding: 0.35rem 0; margin-bottom: 0.6rem; }}
 .sec {{ display: inline-block; font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 1.2rem;
-       color: #111; border-bottom: 3px solid {ORANGE}; padding-bottom: 2px; margin: 0.6rem 0 0.6rem 0; }}
+       color: inherit; border-bottom: 3px solid {ORANGE}; padding-bottom: 2px; margin: 0.6rem 0 0.6rem 0; }}
 .card {{ background: #FFF6EE; border: 1px solid #F3DCC8; border-left: 5px solid {ORANGE}; border-radius: 8px;
         padding: 8px 14px; margin-bottom: 8px; }}
 .card-label {{ font-size: 0.68rem; letter-spacing: 0.07em; text-transform: uppercase; color: {GREY}; font-weight: 700; }}
 .card-value {{ font-size: 1.55rem; font-weight: 700; color: #1E1E1E; line-height: 1.25; }}
 .card-note {{ font-size: 0.78rem; color: {GREY}; }}
 .mini {{ background: #FAFAFA; border: 1px solid #EEE; border-left: 5px solid #CCC; border-radius: 8px;
-        padding: 6px 12px; margin-bottom: 8px; font-size: 0.85rem; line-height: 1.35; }}
+        padding: 6px 12px; margin-bottom: 8px; font-size: 0.85rem; line-height: 1.35; color: #1E1E1E; }}
 .chip {{ display: inline-block; background: #FFF1E6; color: #C2540A; border: 1px solid #FFD2B0;
          border-radius: 999px; padding: 2px 12px; margin: 2px 6px 2px 0; font-size: 0.85rem; font-weight: 600; }}
 .mini span {{ color: {GREY}; font-size: 0.78rem; }}
@@ -698,8 +698,8 @@ def render_business(ctx: dict):
                      alt.Tooltip("prob_return:Q", title="Return probability", format=".0%"),
                      alt.Tooltip("spend_if_returns:Q", title="Spend if returns (€)", format=",.0f"),
                      alt.Tooltip("cluster:N", title="Cluster")])
-        vline = alt.Chart(pd.DataFrame({"x": [thr]})).mark_rule(color="black", strokeDash=[5, 4]).encode(x="x:Q")
-        hline = alt.Chart(pd.DataFrame({"y": [median]})).mark_rule(color="black", strokeDash=[5, 4]).encode(y="y:Q")
+        vline = alt.Chart(pd.DataFrame({"x": [thr]})).mark_rule(color="#888", strokeDash=[5, 4]).encode(x="x:Q")
+        hline = alt.Chart(pd.DataFrame({"y": [median]})).mark_rule(color="#888", strokeDash=[5, 4]).encode(y="y:Q")
         st.altair_chart(alt.layer(pts, vline, hline).properties(height=360), width="stretch")
         st.caption(f"Dashed lines: probability threshold ({thr:.0%}) and this batch's median predicted spend "
                    f"(€{median:,.0f}). Each point is a purchase, not a unique customer.")
@@ -861,7 +861,7 @@ st.markdown('<div class="hero-title">Everything &amp; Then Some</div>', unsafe_a
 st.markdown('<div class="hero-sub">Will They Return, and How Much Will They Spend?</div>'
             '<div class="hero-band">Group 23 · ETAI 2026/27<br>'
             '<span style="font-weight:400;font-size:0.8rem">Ariana Louro (20231683) · Marta Romão (20231834) · '
-            'Matheus Burani (20231600 / 20260577)</span></div>', unsafe_allow_html=True)
+            'Matheus Burani (20260577)</span></div>', unsafe_allow_html=True)
 
 tab1, tab2, tab3, tab4 = st.tabs(["Client Interface", "Commercial Overview", "Errors", "Explainability"])
 with tab1:
